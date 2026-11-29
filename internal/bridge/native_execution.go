@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,10 +187,6 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 		failRun(e)
 		return
 	}
-	if e := os.WriteFile(filepath.Join(dir, "instructions.txt"), []byte("You are a helpful assistant. Use supplied conversation inputs only.\n"), 0600); e != nil {
-		failRun(e)
-		return
-	}
 	program, e := a.programForJob(first.JobID)
 	if e != nil {
 		failRun(e)
@@ -201,15 +198,33 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 		failRun(e)
 		return
 	}
+	access, e := a.nativeAccessForJob(first.JobID, program)
+	if e != nil {
+		failRun(e)
+		return
+	}
 	images := kind == "image-generate" || kind == "image-edit"
 	config := codexConfig(dir, images)
+	configureCodexAccess(config, access)
+	instructions := "You are a helpful assistant. Use supplied conversation inputs only."
+	if access.web || access.folder != "" || len(access.integrations) != 0 {
+		instructions = nativeInstructions(access)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "instructions.txt"), []byte(instructions+"\n"), 0600); e != nil {
+		failRun(e)
+		return
+	}
 	if len(a.nativeToolDefinitions(first.JobID)) > 0 {
 		config["features"].(map[string]any)["code_mode_host"] = true
 	}
 	if target.Reasoning != "" {
 		config["model_reasoning_effort"] = target.Reasoning
 	}
-	rpc, e := startNativeRPC(ctx, path, dir, config, conversationStderr{c})
+	probe := maps.Clone(config)
+	if config["features"].(map[string]any)["apps"] == true {
+		delete(probe, "apps")
+	}
+	rpc, e := startNativeRPC(ctx, path, dir, probe, conversationStderr{c})
 	if e != nil {
 		failRun(e)
 		return
@@ -218,7 +233,7 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 	// All startup work belongs to the first turn's deadline too.
 	setup, stop := context.WithCancel(first.Run.ctx)
 	defer stop()
-	thread, account, e := prepareCodex(setup, rpc, dir, config, target, a.nativeToolDefinitions(first.JobID))
+	thread, account, e := prepareCodexWithAccess(setup, rpc, dir, config, target, a.nativeToolDefinitions(first.JobID), access)
 	if e != nil {
 		failRun(e)
 		return
@@ -275,6 +290,14 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 				abortCurrent = context.AfterFunc(turn.Run.ctx, c.cancel)
 				c.setActive(turn.Run)
 			}
+		}
+		currentAccess, err := a.nativeAccessForJob(active.JobID, program)
+		if err != nil || currentAccess.folder != access.folder {
+			if err == nil {
+				err = fail(403, "folder_changed", "The coding folder changed. Start a new session.")
+			}
+			failRun(err)
+			return
 		}
 		if e = a.bindNativeAccount(active.JobID, account); e != nil {
 			failRun(e)
@@ -353,7 +376,12 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 					Last TokenUsage `json:"last"`
 				} `json:"tokenUsage"`
 				Item struct {
-					Type    string `json:"type"`
+					Type       string `json:"type"`
+					Server     string `json:"server"`
+					PluginID   string `json:"pluginId"`
+					AppContext struct {
+						ConnectorID string `json:"connectorId"`
+					} `json:"appContext"`
 					Text    string `json:"text"`
 					Result  string `json:"result"`
 					Status  string `json:"status"`
@@ -422,8 +450,23 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 						failRun(fail(403, "permission_denied", "No app tools were authorized for this mode."))
 						return
 					}
-				case "commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabAgentToolCall":
-					failRun(fail(403, "permission_denied", "Codex attempted a tool outside Restricted mode."))
+				case "commandExecution", "fileChange":
+					if access.folder == "" {
+						failRun(fail(403, "permission_denied", "Shell and native file changes require a coding folder grant."))
+						return
+					}
+				case "webSearch":
+					if !access.web {
+						failRun(fail(403, "permission_denied", "Web access is off for this connection."))
+						return
+					}
+				case "mcpToolCall":
+					if !access.allowsIntegration(p.Item.Server, p.Item.AppContext.ConnectorID, p.Item.PluginID) {
+						failRun(fail(403, "permission_denied", "This native integration has no connection grant."))
+						return
+					}
+				case "collabAgentToolCall", "collabToolCall":
+					failRun(fail(403, "permission_denied", "Native agent delegation is unavailable in this session."))
 					return
 				}
 			case "turn/completed":

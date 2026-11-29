@@ -506,7 +506,7 @@ func permissionSummary(p *Pairing) map[string]any {
 	}
 	tools := map[string]AppTool{}
 	// Preserve the old response shape without implying WDC grants app actions.
-	return map[string]any{"files": p.Files, "automaticApprovals": p.Automatic, "tools": tools, "grants": map[string]ToolGrant{}, "folders": folders}
+	return map[string]any{"webAccess": p.NativePermissions.WebAccess, "files": p.Files, "automaticApprovals": p.Automatic, "tools": tools, "grants": map[string]ToolGrant{}, "folders": folders}
 }
 func (a *App) prepareFolderGrants(folders []FolderGrant) ([]FolderGrant, error) {
 	if len(folders) > 16 {

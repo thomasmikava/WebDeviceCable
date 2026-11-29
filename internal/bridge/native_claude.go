@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -199,7 +200,12 @@ func claudeInput(turn *conversationTurn, session string) any {
 	return map[string]any{"type": "user", "session_id": session, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": content}}
 }
 
+func blockedClaudeTool(block claudeBlock, access nativeAccess, adapter bool) bool {
+	return (block.Type == "tool_use" || block.Type == "server_tool_use") && !claudeAllowedTool(block.Name, access, adapter)
+}
+
 type claudeBlock struct {
+	Name string `json:"name"`
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
@@ -374,23 +380,69 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 		failRun(err)
 		return
 	}
+	access, err := a.nativeAccessForJob(first.JobID, program)
+	if err != nil {
+		failRun(err)
+		return
+	}
 	id := nativeUUID()
 	definitions := a.nativeToolDefinitions(first.JobID)
 	args := claudeArgs(target, id)
-	if len(definitions) > 0 {
-		configuration, cleanup, e := a.startToolAdapter(ctx, c, definitions)
-		if e != nil {
-			failRun(e)
-			return
+	adapter := len(definitions) > 0
+	extended := adapter || access.web || access.folder != "" || len(access.integrations) > 0
+	if extended {
+		servers := map[string]any{}
+		if adapter {
+			configuration, cleanup, e := a.startToolAdapter(ctx, c, definitions)
+			if e != nil {
+				failRun(e)
+				return
+			}
+			defer cleanup()
+			servers = configuration["mcpServers"].(map[string]any)
 		}
-		defer cleanup()
-		raw, _ := json.Marshal(configuration)
+		if len(access.integrations) != 0 {
+			hasConnector := false
+			for _, grant := range access.integrations {
+				hasConnector = hasConnector || strings.HasPrefix(grant.ID, "connector:")
+			}
+			available, e := claudeIntegrations(ctx, program, account, path, dir, hasConnector)
+			if e != nil {
+				failRun(e)
+				return
+			}
+			selected, e := selectedIntegrations(access.integrations, available)
+			if e != nil {
+				failRun(e)
+				return
+			}
+			if hasConnector && adapter {
+				access.claudeServerPolicy = append(access.claudeServerPolicy, map[string]string{"serverName": "wdc"})
+			}
+			for key, item := range selected {
+				kind, name, _ := strings.Cut(key, ":")
+				if endpoint, ok := item.config["url"].(string); hasConnector && ok {
+					parsed, parseErr := url.Parse(endpoint)
+					if parseErr != nil || parsed.User != nil || parsed.RawQuery != "" || strings.ContainsAny(endpoint, "*$") {
+						failRun(fail(403, "native_integration_changed", "An MCP URL cannot be pinned beside hosted connectors. Review the connection in WDC."))
+						return
+					}
+					access.claudeServerPolicy = append(access.claudeServerPolicy, map[string]string{"serverUrl": endpoint})
+				} else if hasConnector {
+					access.claudeServerPolicy = append(access.claudeServerPolicy, map[string]string{"serverName": name})
+				}
+				if kind == "mcp" {
+					servers[name] = item.config
+				}
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{"mcpServers": servers})
 		configPath := filepath.Join(dir, "wdc-mcp.json")
-		if e = os.WriteFile(configPath, raw, 0600); e != nil {
-			failRun(e)
+		if err = os.WriteFile(configPath, raw, 0600); err != nil {
+			failRun(err)
 			return
 		}
-		args = claudeToolArgs(args, configPath)
+		args = claudeAccessArgs(args, configPath, dir, access, adapter)
 	}
 	process, err := startNativeProcess(ctx, path, dir, args, conversationStderr{c})
 	if err != nil {
@@ -406,6 +458,13 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 	defer idle.Stop()
 	writes := make(chan error, 1)
 	begin := func() error {
+		current, err := a.nativeAccessForJob(active.JobID, program)
+		if err != nil {
+			return err
+		}
+		if current.folder != access.folder {
+			return fail(403, "folder_changed", "The coding folder changed. Start a new session.")
+		}
 		auth, err := claudeAccount(path, dir, program)
 		if err != nil {
 			return err
@@ -488,7 +547,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 				return
 			}
 			if event.Type == "system" && event.Subtype == "init" {
-				if initialized || event.Session != id || !(len(definitions) == 0 && event.isolated(dir, version) || len(definitions) > 0 && event.isolatedTools(dir, version, definitions)) {
+				if initialized || event.Session != id || !(!extended && event.isolated(dir, version) || extended && event.isolatedAccess(dir, version, definitions, access)) {
 					if active != nil {
 						names := []string{}
 						if event.Tools != nil {
@@ -525,7 +584,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 			}
 			switch event.Type {
 			case "stream_event":
-				if event.Event.ContentBlock.Type == "tool_use" && len(definitions) == 0 {
+				if blockedClaudeTool(event.Event.ContentBlock, access, adapter) {
 					failRun(fail(403, "permission_denied", "Claude Code attempted a tool outside Restricted mode."))
 					return
 				}
@@ -535,7 +594,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 			case "assistant":
 				var output strings.Builder
 				for _, block := range event.Message.Content {
-					if block.Type == "tool_use" && len(definitions) == 0 {
+					if blockedClaudeTool(block, access, adapter) {
 						failRun(fail(403, "permission_denied", "Claude Code attempted a tool outside Restricted mode."))
 						return
 					}

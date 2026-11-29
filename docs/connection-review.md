@@ -28,6 +28,12 @@ Suggestions appear on the authenticated desktop connection review. `automaticApp
 
 The signed installed-app rendezvous binds suggestions to the initial request; the popup fallback carries the same fields from its verified opener origin. Relay enrollment stores suggestions with its expiring ticket. Desktop relay approval re-inspects and compares the entire displayed identity and suggestions. Changed terms require another review. No suggestions change an existing pairing or bypass local approval.
 
+## Permission defaults
+
+Apps can preselect the review choices with `permissionDefaults: { files: true, webAccess: true }`. **Search the web and open public pages** controls provider web search and public page fetching. The owner can clear it during review or edit it later in the connection’s **Access** panel. The desktop saves the owner’s submitted choice. Manual invitations can include the same grant.
+
+Signed launch, the browser popup, and relay enrollment carry these defaults. The SDK omits the web suggestion for older runners or relays and keeps the existing file suggestion where supported. Existing callers can continue to send `requestedPermissions`. Automatic execution remains a separate owner choice.
+
 ## Account label
 
 `userLabel` (0.2.7) is how the app names the signed-in user, such as their name or email. WDC shows it after the website on the review and on the connected app card, for example `writer.example · Alice Example`. The account ID (`appUser`) is shown only under **Connection details**. Without a label, WDC shows just the website. The label is one line of visible text, at most 200 characters, with no control or bidirectional-override characters. It is saved with the connection when the user approves it, and connecting again saves the current label. It is display text only: authorization, claims and signed requests use `appUser`.

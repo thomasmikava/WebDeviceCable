@@ -180,6 +180,7 @@ func (a *App) relayRoutes(mux *http.ServeMux, control func(func(http.ResponseWri
 			URL       string    `json:"url"`
 			Code      string    `json:"code"`
 			Expected  relayInfo `json:"expected"`
+			WebAccess bool      `json:"webAccess"`
 			Automatic *bool     `json:"automatic"`
 			Files     *bool     `json:"files"`
 			LogoID    string    `json:"logoId"`
@@ -191,15 +192,20 @@ func (a *App) relayRoutes(mux *http.ServeMux, control func(func(http.ResponseWri
 		if e != nil {
 			return e
 		}
-		if info != in.Expected {
+		expected := in.Expected
+		optionsMatch := info.Options.Equal(expected.Options)
+		infoOptions := info.Options
+		info.Options, expected.Options = onboarding.Options{}, onboarding.Options{}
+		if !optionsMatch || info != expected {
 			return fail(409, "relay_identity_changed", "Review the relay project and account again.")
 		}
+		info.Options = infoOptions
 		// An app suggestion is not owner consent.
 		automatic := false
 		if in.Automatic != nil {
 			automatic = *in.Automatic
 		}
-		files := info.RequestedPermissions.Files
+		files := info.FileDefault()
 		if in.Files != nil {
 			files = *in.Files
 		}
@@ -210,7 +216,7 @@ func (a *App) relayRoutes(mux *http.ServeMux, control func(func(http.ResponseWri
 		if len(a.pairingRequests) >= 32 {
 			return fail(429, "pairing_limit", "Too many connection requests. Try again shortly.")
 		}
-		result, e := a.createInvitation(invitationInput{LogoID: in.LogoID, Automatic: automatic, Files: files, AppID: info.AppID, Name: info.Name, Origin: info.Origin, AppUser: info.AppUser, UserLabel: info.UserLabel}, origin)
+		result, e := a.createInvitation(invitationInput{LogoID: in.LogoID, Automatic: automatic, Files: files, WebAccess: in.WebAccess, AppID: info.AppID, Name: info.Name, Origin: info.Origin, AppUser: info.AppUser, UserLabel: info.UserLabel}, origin)
 		if e != nil {
 			return e
 		}

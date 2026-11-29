@@ -76,6 +76,7 @@ type Pairing struct {
 	ClientPublicKey     string              `json:"clientPublicKey,omitempty"`
 	CredentialHash      string              `json:"credentialHash,omitempty"`
 	Automatic           bool                `json:"automatic"`
+	NativePermissions   NativePermissions   `json:"nativePermissions,omitzero"`
 	Files               bool                `json:"files"`
 	Paused              bool                `json:"paused"`
 	Revoked             bool                `json:"revoked"`
@@ -243,13 +244,14 @@ func permissionFingerprint(p *Pairing) string {
 		HistorySeconds int                 `json:"historySeconds"`
 		Overrides      ConnectionOverrides `json:"overrides"`
 		Automatic      bool                `json:"automatic"`
+		Native         NativePermissions   `json:"native,omitzero"`
 		Files          bool                `json:"files"`
 		Paused         bool                `json:"paused"`
 		Revoked        bool                `json:"revoked"`
 		Folders        []FolderGrant       `json:"folders,omitempty"`
 		Actions        map[string]string   `json:"actions,omitempty"`
 		Programs       map[string]string   `json:"programs,omitempty"`
-	}{p.RequestHistory, p.HistorySeconds, p.Overrides, p.Automatic, p.Files, p.Paused, p.Revoked, p.Folders, p.Actions, p.ProgramGrants})
+	}{p.RequestHistory, p.HistorySeconds, p.Overrides, p.Automatic, p.NativePermissions, p.Files, p.Paused, p.Revoked, p.Folders, p.Actions, p.ProgramGrants})
 	return digest(string(data))
 }
 

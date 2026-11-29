@@ -62,7 +62,7 @@ func (a *App) usableConversation(p *Pairing, id, lease string) (*Conversation, e
 			return nil, fail(410, "session_closed", "The session has ended. Start a new session explicitly.")
 		}
 	}
-	plan, e := a.resolvePlan(p, JobRequest{Kind: "action", Group: c.Group, Provider: c.Plan.Provider, Action: c.Plan.Action})
+	plan, e := a.resolvePlan(p, JobRequest{Kind: "action", Mode: c.Mode, Group: c.Group, Provider: c.Plan.Provider, Action: c.Plan.Action})
 	if e != nil {
 		return nil, e
 	}
@@ -102,7 +102,7 @@ func (a *App) conversationRoutes(mux *http.ServeMux, paired func(func(http.Respo
 		if in.Mode != "restricted" && in.Mode != "app-tools" && in.Mode != "workspace" {
 			return fail(400, "invalid_mode", "Unsupported conversation mode.")
 		}
-		plan, err := a.resolvePlan(p, JobRequest{Kind: "action", Group: in.Group, Provider: in.Provider, Action: in.Action})
+		plan, err := a.resolvePlan(p, JobRequest{Kind: "action", Mode: in.Mode, Group: in.Group, Provider: in.Provider, Action: in.Action})
 		if err != nil {
 			return err
 		}

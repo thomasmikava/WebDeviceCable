@@ -127,6 +127,7 @@ export interface CommandAction {
     sessions: boolean;
 }
 export interface Capabilities {
+    permissionDefaultsVersion?: number;
     filePermissionsVersion?: number;
     textContextVersion?: number;
     toolResultFilesVersion?: number;
@@ -243,6 +244,7 @@ export interface AppTool extends AppToolDefinition {
 }
 /** App tool metadata is descriptive; its app owns authorization. Legacy grants is always empty. */
 export interface PermissionStatus {
+    webAccess?: boolean;
     files: boolean;
     automaticApprovals: boolean;
     tools: Record<string, AppToolDefinition & {
@@ -260,7 +262,13 @@ export interface PermissionStatus {
     }[];
 }
 /** Suggestions reviewed by the desktop owner before connecting. */
+export interface PermissionDefaults {
+    files?: boolean;
+    webAccess?: boolean;
+}
 export interface ConnectionReviewOptions {
+    /** Initial choices on the desktop review. The owner can change them before connecting. */
+    permissionDefaults?: PermissionDefaults;
     logoURL?: string;
     requestedPermissions?: {
         automaticApprovals?: boolean;
@@ -278,6 +286,8 @@ export interface PairingOptions extends ConnectionReviewOptions {
     launchInstalled?: boolean;
 }
 export declare function connectionReviewOptions(options: ConnectionReviewOptions, origin?: string): ConnectionReviewOptions;
+/** Preserve the existing file choice when an older peer cannot show web access. */
+export declare function legacyPermissionDefaults(options: ConnectionReviewOptions): ConnectionReviewOptions;
 export interface ClientOptions {
     minimumRoutingVersion?: number;
     baseURL?: string;

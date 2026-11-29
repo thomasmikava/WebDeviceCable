@@ -144,3 +144,29 @@ test('relay enrollment sends the account label only to relays that accept it',as
   assert.throws(()=>RelayClient.enroll({...options,userLabel:'two\nlines'}),error=>error.code==='invalid_user_label');
  }finally{globalThis.fetch=saved;}
 });
+
+test('relay carries permission defaults and preserves the file choice on older relays', async () => {
+ const saved = globalThis.fetch;
+ const bodies = [];
+ let current = true;
+ globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/capabilities')) return Response.json({
+   connectionReviewVersion: 1, filePermissionsVersion: 1, ...(current ? {permissionDefaultsVersion: 1} : {})
+  });
+  bodies.push(JSON.parse(init.body));
+  return Response.json({code: 'a'.repeat(64)});
+ };
+ const options = {baseURL: 'https://relay.example', apiKey: 'fixture-key', appUser: 'alice', permissionDefaults: {files: true, webAccess: true}};
+ try {
+  await RelayClient.enroll(options);
+  current = false;
+  await RelayClient.enroll(options);
+  assert.deepEqual(bodies, [
+   {appUser: 'alice', permissionDefaults: {files: true, webAccess: true}},
+   {appUser: 'alice', requestedPermissions: {files: true}}
+  ]);
+  assert.throws(() => RelayClient.enroll({...options, permissionDefaults: {shellNetwork: true}}), error => error.code === 'invalid_permissions');
+ } finally {
+  globalThis.fetch = saved;
+ }
+});

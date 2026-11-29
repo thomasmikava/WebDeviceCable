@@ -11,7 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -165,33 +168,101 @@ func nativeToolCallID(raw json.RawMessage) (string, error) {
 	return "", errors.New("invalid call ID")
 }
 func claudeToolArgs(base []string, config string) []string {
-	out := []string{}
+	return claudeAccessArgs(base, config, "", nativeAccess{}, true)
+}
+
+func claudeAccessArgs(base []string, config, dir string, access nativeAccess, adapter bool) []string {
+	settings := map[string]any{
+		"disableAllHooks": true, "disableClaudeAiConnectors": true,
+		"autoMemoryEnabled": false, "syncClaudeAiSkills": false, "syncClaudeAiPlugins": false,
+		"disableBundledSkills": true, "claudeMdExcludes": []string{"**"},
+		"enabledPlugins": map[string]bool{"cc-plugin-agents-md@builtin": false},
+		"pluginConfigs":  map[string]any{"cc-plugin-agents-md@builtin": map[string]any{"options": map[string]string{"instructionFiles": "managed-only"}}},
+		"permissions":    map[string]any{"deny": []string{"Agent(web-fetch)"}},
+	}
+	if len(access.claudeServerPolicy) != 0 {
+		settings["disableClaudeAiConnectors"] = false
+		settings["allowedMcpServers"] = access.claudeServerPolicy
+	}
+	var builtins, allowed []string
+	if access.web {
+		builtins = append(builtins, "WebSearch", "WebFetch")
+	}
+	if access.folder != "" {
+		builtins = append(builtins, "Bash")
+		allowedDomains := []string{}
+		if access.network {
+			allowedDomains = []string{"*"}
+		}
+		// Keep the workspace outside the provider's working directory so that
+		// repository settings and hooks never participate in session startup.
+		settings["sandbox"] = map[string]any{
+			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
+			"autoAllowBashIfSandboxed": true,
+			"network":                  map[string]any{"strictAllowlist": true, "allowedDomains": allowedDomains, "allowLocalBinding": false},
+			"filesystem": map[string]any{
+				"denyRead":   []string{"/", filepath.Join(dir, "wdc-mcp.json")},
+				"denyWrite":  []string{filepath.Join(dir, "wdc-mcp.json")},
+				"allowRead":  []string{access.folder, dir, "/usr", "/bin", "/sbin", "/System", "/Library/Developer/CommandLineTools", "/opt/homebrew", "/opt/local", "/etc"},
+				"allowWrite": []string{access.folder},
+			},
+		}
+	}
+	allowed = append(allowed, builtins...)
+	if adapter {
+		allowed = append(allowed, "mcp__wdc__*")
+	}
+	for _, grant := range access.integrations {
+		kind, name, _ := strings.Cut(grant.ID, ":")
+		if kind == "mcp" || kind == "connector" {
+			allowed = append(allowed, claudeToolPrefix(name)+"*")
+		}
+	}
+	disabled := []string{}
+	for _, name := range []string{"Bash", "PowerShell", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent"} {
+		if !slices.Contains(builtins, name) {
+			disabled = append(disabled, name)
+		}
+	}
+	raw, _ := json.Marshal(settings)
+	out := make([]string, 0, len(base)+2)
 	for _, arg := range base {
 		if arg != "--safe-mode" {
 			out = append(out, arg)
 		}
 	}
 	for i := 0; i < len(out)-1; i++ {
-		if out[i] == "--settings" {
-			out[i+1] = `{"disableAllHooks":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false,"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false,"disableBundledSkills":true,"claudeMdExcludes":["**"],"enabledPlugins":{"cc-plugin-agents-md@builtin":false},"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"managed-only"}}}}`
-		}
-		if out[i] == "--mcp-config" {
+		switch out[i] {
+		case "--settings":
+			out[i+1] = string(raw)
+		case "--mcp-config":
 			out[i+1] = config
-		}
-		if out[i] == "--disallowedTools" {
-			out[i+1] = "Bash,PowerShell,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,Agent"
-		}
-		if out[i] == "--system-prompt" {
-			out[i+1] = "Use supplied inputs and only explicit WebDeviceCable MCP tools. WDC enforces the user's app and folder permissions."
+		case "--tools":
+			out[i+1] = strings.Join(builtins, ",")
+		case "--disallowedTools":
+			out[i+1] = strings.Join(disabled, ",")
+		case "--system-prompt":
+			out[i+1] = nativeInstructions(access)
 		}
 	}
-	// Strict MCP configuration exposes only this execution's private adapter.
-	// Its exact snapshot is checked at initialization and on every call; a
-	// server-scoped rule keeps launch arguments independent of catalog size.
-	out = append(out, "--allowedTools", "mcp__wdc__*")
-	return out
+	return append(out, "--allowedTools", strings.Join(allowed, ","))
 }
+
+func claudeToolPrefix(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, name)
+	return "mcp__" + name + "__"
+}
+
 func (e *claudeEvent) isolatedTools(dir, version string, definitions []map[string]any) bool {
+	return e.isolatedAccess(dir, version, definitions, nativeAccess{})
+}
+
+func (e *claudeEvent) isolatedAccess(dir, version string, definitions []map[string]any, access nativeAccess) bool {
 	copy := *e
 	empty := []string{}
 	mcp := []json.RawMessage{}
@@ -200,22 +271,64 @@ func (e *claudeEvent) isolatedTools(dir, version string, definitions []map[strin
 	if !copy.isolated(dir, version) || e.Tools == nil || e.MCP == nil {
 		return false
 	}
-	allowed := map[string]bool{}
+	required := map[string]bool{}
+	servers := map[string]bool{}
 	for _, tool := range definitions {
-		allowed["mcp__wdc__"+tool["name"].(string)] = true
+		required["mcp__wdc__"+tool["name"].(string)] = true
+	}
+	if len(definitions) != 0 {
+		servers["wdc"] = true
+	}
+	if access.web {
+		required["WebFetch"], required["WebSearch"] = true, true
+	}
+	if access.folder != "" {
+		required["Bash"] = true
+	}
+	for _, grant := range access.integrations {
+		kind, name, _ := strings.Cut(grant.ID, ":")
+		if kind == "mcp" || kind == "connector" {
+			servers[name] = true
+		}
 	}
 	for _, name := range *e.Tools {
-		if !allowed[name] {
+		if required[name] {
+			delete(required, name)
+		} else if !claudeAllowedTool(name, access, false) {
 			return false
 		}
-		delete(allowed, name)
 	}
-	if len(allowed) != 0 || len(*e.MCP) != 1 {
+	if len(required) != 0 {
 		return false
 	}
-	var server struct {
-		Name   string `json:"name"`
-		Status string `json:"status"`
+	for _, raw := range *e.MCP {
+		var server struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(raw, &server) != nil || !servers[server.Name] || server.Status != "connected" {
+			return false
+		}
+		delete(servers, server.Name)
 	}
-	return json.Unmarshal((*e.MCP)[0], &server) == nil && server.Name == "wdc" && server.Status == "connected"
+	return len(servers) == 0
+}
+
+func claudeAllowedTool(name string, access nativeAccess, adapter bool) bool {
+	switch name {
+	case "WebFetch", "WebSearch", "web_fetch", "web_search":
+		return access.web
+	case "Bash":
+		return access.folder != ""
+	}
+	if adapter && strings.HasPrefix(name, claudeToolPrefix("wdc")) {
+		return true
+	}
+	for _, grant := range access.integrations {
+		kind, id, _ := strings.Cut(grant.ID, ":")
+		if (kind == "mcp" || kind == "connector") && strings.HasPrefix(name, claudeToolPrefix(id)) {
+			return true
+		}
+	}
+	return false
 }

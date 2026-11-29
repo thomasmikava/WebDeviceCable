@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -327,6 +328,44 @@ type codexThread struct {
 }
 
 func prepareCodex(ctx context.Context, rpc *nativeRPC, dir string, config map[string]any, target ExecutionTarget, tools ...[]map[string]any) (codexThread, string, error) {
+	var definitions []map[string]any
+	if len(tools) > 0 {
+		definitions = tools[0]
+	}
+	return prepareCodexWithAccess(ctx, rpc, dir, config, target, definitions, nativeAccess{})
+}
+
+func configureCodexAccess(config map[string]any, access nativeAccess) {
+	features := config["features"].(map[string]any)
+	if access.web || access.folder != "" || len(access.integrations) != 0 {
+		features["code_mode_host"] = true
+	}
+	if access.web {
+		config["web_search"] = "live"
+		features["standalone_web_search"] = true
+	}
+	if access.folder != "" {
+		features["shell_tool"] = true
+		profile := config["permissions"].(map[string]any)["wdc"].(map[string]any)
+		profile["filesystem"].(map[string]any)[access.folder] = "write"
+		if access.network {
+			features["network_proxy"] = true
+			profile["network"] = map[string]any{"enabled": true, "domains": map[string]any{"*": "allow"}, "allow_local_binding": false}
+		}
+	}
+	for _, grant := range access.integrations {
+		if strings.HasPrefix(grant.ID, "connector:") {
+			features["apps"] = true
+		}
+		if strings.HasPrefix(grant.ID, "plugin:") {
+			features["plugins"] = true
+		}
+	}
+}
+
+var codexIntegrationKinds = map[string]string{"mcp_servers": "mcp", "plugins": "plugin", "apps": "connector"}
+
+func prepareCodexWithAccess(ctx context.Context, rpc *nativeRPC, dir string, config map[string]any, target ExecutionTarget, tools []map[string]any, access nativeAccess) (codexThread, string, error) {
 	var thread codexThread
 	version, e := initializeCodex(ctx, rpc)
 	if e != nil {
@@ -337,19 +376,36 @@ func prepareCodex(ctx context.Context, rpc *nativeRPC, dir string, config map[st
 	if e != nil {
 		return thread, "", e
 	}
-	effective, e := readCodexControls(ctx, rpc, dir, config)
+	effective, e := readCodexControls(ctx, rpc, config)
 	if e != nil {
 		return thread, "", e
 	}
-	// Empty TOML tables merge with user tables. Disable each inherited entry;
-	// never edit config.toml or return raw configuration to a paired application.
-	for _, key := range []string{"mcp_servers", "plugins", "apps"} {
+	selected := map[string]nativeIntegrationConfig{}
+	if len(access.integrations) != 0 {
+		available, err := codexIntegrations(ctx, rpc, contextProgram(ctx), account, effective, config["features"].(map[string]any)["apps"] == true)
+		if err != nil {
+			return thread, "", err
+		}
+		selected, err = selectedIntegrations(access.integrations, available)
+		if err != nil {
+			return thread, "", err
+		}
+	}
+	// Empty tables merge with user config. Write a decision for every inherited entry.
+	for key, kind := range codexIntegrationKinds {
 		var entries map[string]any
 		if json.Unmarshal(effective[key], &entries) != nil {
 			return thread, "", errors.New("native integration configuration unavailable")
 		}
 		for name := range entries {
-			config[key].(map[string]any)[name] = map[string]any{"enabled": false}
+			_, allowed := selected[kind+":"+name]
+			config[key].(map[string]any)[name] = map[string]any{"enabled": allowed}
+		}
+		for id := range selected {
+			prefix, name, _ := strings.Cut(id, ":")
+			if prefix == kind {
+				config[key].(map[string]any)[name] = map[string]any{"enabled": true}
+			}
 		}
 	}
 	var skills struct {
@@ -387,20 +443,36 @@ func prepareCodex(ctx context.Context, rpc *nativeRPC, dir string, config map[st
 	if current != account {
 		return thread, "", fail(403, "native_account_changed", "Codex changed accounts during setup. Reconnect the application.")
 	}
-	effective, e = readCodexControls(ctx, rpc, dir, config)
+	effective, e = readCodexControls(ctx, rpc, config)
 	if e != nil {
 		return thread, "", e
 	}
-	for _, key := range []string{"mcp_servers", "plugins", "apps"} {
-		var entries map[string]struct {
-			Enabled *bool `json:"enabled"`
-		}
+	for key, kind := range codexIntegrationKinds {
+		var entries map[string]map[string]any
 		if json.Unmarshal(effective[key], &entries) != nil {
 			return thread, "", errors.New("native integration controls unavailable")
 		}
-		for _, entry := range entries {
-			if entry.Enabled == nil || *entry.Enabled {
-				return thread, "", errors.New("native managed integration could not be disabled")
+		for name, entry := range entries {
+			authorized, allowed := selected[kind+":"+name]
+			if entry["enabled"] != allowed {
+				return thread, "", errors.New("native integration policy differs from the owner's grant")
+			}
+			if allowed && kind != "connector" {
+				before := makeNativeIntegration(contextProgram(ctx), account, kind, name, name, entry)
+				// Missing enabled is semantically equivalent to true. The launch
+				// override adds the key, so compare without that override too.
+				withoutOverride := maps.Clone(entry)
+				delete(withoutOverride, "enabled")
+				withoutEnabled := makeNativeIntegration(contextProgram(ctx), account, kind, name, name, withoutOverride)
+				if before.entry.Hash != authorized.entry.Hash && withoutEnabled.entry.Hash != authorized.entry.Hash {
+					return thread, "", errors.New("native integration configuration changed during startup")
+				}
+			}
+		}
+		for id := range selected {
+			prefix, name, _ := strings.Cut(id, ":")
+			if prefix == kind && entries[name]["enabled"] != true {
+				return thread, "", errors.New("approved integration is disabled by the effective policy")
 			}
 		}
 	}
@@ -423,9 +495,18 @@ func prepareCodex(ctx context.Context, rpc *nativeRPC, dir string, config map[st
 		instructions += " The built-in image generation tool is available for requested image generation or editing."
 	}
 	params := map[string]any{"cwd": dir, "permissions": "wdc", "approvalPolicy": "never", "ephemeral": true, "baseInstructions": instructions, "environments": []string{}, "runtimeWorkspaceRoots": []string{dir}, "config": config, "modelProvider": "openai"}
-	if len(tools) > 0 && len(tools[0]) > 0 {
-		params["dynamicTools"] = tools[0]
-		params["baseInstructions"] = "Use only supplied inputs and the explicit WDC tools. WDC enforces user permissions. No other shell, network, files or integrations are available."
+	if len(tools) > 0 {
+		params["dynamicTools"] = tools
+		params["baseInstructions"] = "Use supplied inputs and the explicit WDC tools within the user's permissions."
+	}
+	if access.web || access.folder != "" || len(selected) != 0 {
+		params["baseInstructions"] = nativeInstructions(access)
+	}
+	if access.web || access.folder != "" {
+		delete(params, "environments")
+	}
+	if access.folder != "" {
+		params["runtimeWorkspaceRoots"] = []string{access.folder}
 	}
 	if target.Model != "" {
 		params["model"] = target.Model
@@ -436,7 +517,7 @@ func prepareCodex(ctx context.Context, rpc *nativeRPC, dir string, config map[st
 	if target.Reasoning != "" && thread.Reasoning != target.Reasoning {
 		return thread, "", errors.New("native reasoning preference was not enforced")
 	}
-	if thread.Profile.ID != "wdc" || thread.Profile.Extends != nil || thread.Approval != "never" || thread.Sandbox.Network || len(thread.Instructions) != 0 || thread.ModelProvider != "openai" || filepath.Clean(thread.Cwd) != filepath.Clean(dir) || thread.Thread.ID == "" {
+	if thread.Profile.ID != "wdc" || thread.Profile.Extends != nil || thread.Approval != "never" || thread.Sandbox.Network != access.network || len(thread.Instructions) != 0 || thread.ModelProvider != "openai" || filepath.Clean(thread.Cwd) != filepath.Clean(dir) || thread.Thread.ID == "" {
 		return thread, "", fail(503, "native_isolation_unavailable", "This Codex version or managed policy cannot enforce the required isolated session. Update Codex or review its managed settings.")
 	}
 	return thread, account, nil
@@ -454,7 +535,7 @@ func initializeCodex(ctx context.Context, rpc *nativeRPC) (string, error) {
 	}
 	return nativeVersionPattern.FindString(strings.Split(initialized.UserAgent, " ")[0]), nil
 }
-func readCodexControls(ctx context.Context, rpc *nativeRPC, dir string, config map[string]any) (map[string]json.RawMessage, error) {
+func readCodexControls(ctx context.Context, rpc *nativeRPC, config map[string]any) (map[string]json.RawMessage, error) {
 	var read struct {
 		Config map[string]json.RawMessage `json:"config"`
 	}
@@ -468,27 +549,40 @@ func readCodexControls(ctx context.Context, rpc *nativeRPC, dir string, config m
 	}
 	for key, wanted := range config["features"].(map[string]any) {
 		if effectiveFeatures[key] != wanted {
-			return nil, fmt.Errorf("native feature policy could not disable %s", key)
+			return nil, fmt.Errorf("native feature policy could not verify %s", key)
 		}
 	}
 	var permissionProfiles map[string]struct {
 		Extends    *string        `json:"extends"`
 		Filesystem map[string]any `json:"filesystem"`
 		Network    struct {
-			Enabled bool `json:"enabled"`
+			Enabled           bool `json:"enabled"`
+			AllowLocalBinding bool `json:"allow_local_binding"`
 		} `json:"network"`
 	}
 	if json.Unmarshal(read.Config["permissions"], &permissionProfiles) != nil {
 		return nil, errors.New("native permissions unavailable")
 	}
 	permission, exists := permissionProfiles["wdc"]
-	if !exists || permission.Extends != nil || permission.Network.Enabled || permission.Filesystem[":minimal"] != "read" || permission.Filesystem[dir] != "write" {
-		return nil, errors.New("native filesystem profile could not be enforced")
+	expected := config["permissions"].(map[string]any)["wdc"].(map[string]any)
+	filesystem := expected["filesystem"].(map[string]any)
+	network := expected["network"].(map[string]any)
+	if !exists || permission.Extends != nil || permission.Network.Enabled != (network["enabled"] == true) || permission.Network.Enabled && permission.Network.AllowLocalBinding {
+		return nil, errors.New("native permissions profile could not be enforced")
+	}
+	for key, value := range filesystem {
+		if permission.Filesystem[key] != value {
+			return nil, errors.New("native filesystem profile differs from the owner's grant")
+		}
 	}
 	for key, value := range permission.Filesystem {
-		if value != nil && key != ":minimal" && key != dir {
+		if value != nil && filesystem[key] == nil {
 			return nil, errors.New("native filesystem profile inherited additional access")
 		}
+	}
+	var search string
+	if json.Unmarshal(read.Config["web_search"], &search) != nil || search != config["web_search"] {
+		return nil, errors.New("native web search policy differs from the owner's grant")
 	}
 	// Custom inference endpoints are not an eligible subscription path.
 	var providers map[string]any

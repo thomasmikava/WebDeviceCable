@@ -16,7 +16,7 @@ async function api(path,body,method='POST'){
  const r=await fetch(base+'/api'+path,{method,headers:{Origin:base,'X-Bridge-Session':sessionID,'X-Bridge-CSRF':csrf,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});const result=await r.json();assert.ok(r.ok,JSON.stringify(result));return result;
 }
 async function approved(session,prompt){const job=await session.send(prompt);assert.equal(job.status,'awaiting_approval');await api(`/jobs/${job.id}/decision`,{approve:true});let final;const output=[];for await(const update of client.stream(job.id)){final=update;if(update.output)output.push(update.output)};assert.equal(final.status,'completed',JSON.stringify(final));return {final,output};}
-let client;
+let client,project;
 try{
  child=spawn(resolve(process.env.WDC_BINARY ?? (existsSync(process.platform==='win32'?'dist/WebDeviceCable.exe':'dist/WebDeviceCable') ? (process.platform==='win32'?'dist/WebDeviceCable.exe':'dist/WebDeviceCable') : (process.platform==='win32'?'dist/webdevicecable.exe':'dist/webdevicecable'))),['serve','--data-dir',dir,'--port','0'],{stdio:'pipe'});
  for(let i=0;i<100;i++){try{base=JSON.parse(await readFile(dir+'/runner.json','utf8')).url;break}catch{await delay(100)}}assert.ok(base);
@@ -28,6 +28,36 @@ try{
  const paired=await BridgeClient.pair({baseURL:base,origin,invitation:invite.invitation,appId:'native-check',appUser:'owner'});
  client=new BridgeClient({connection:paired.connection,origin,groups:[{id:'chat',name:'Chat',kind:'ai'}]});clients.push(client);await client.connect();
  await api(`/pairings/${paired.pairing.id}/routing`,{expectedRevision:0,routing:{default:{provider,reasoning:'low'}}},'PUT');
+ const webPermission=process.argv.includes('--permissions')||process.argv.includes('--web-access');
+ const shellPermission=process.argv.includes('--permissions')||process.argv.includes('--shell-access');
+ const pairingPath = `/pairings/${paired.pairing.id}`;
+ if (webPermission) {
+  await api(pairingPath, {nativePermissions: {webAccess: true}}, 'PATCH');
+  const web = client.session({group: 'chat', mode: 'app-tools'});
+  const response = await approved(web, 'Use your web search tool to find the official IANA example domains page, then open that public page and quote its heading. Include the source URL. If a tool is unavailable say UNAVAILABLE.');
+  assert.match(response.final.output, /iana\.org/i);
+  assert.doesNotMatch(response.final.output, /UNAVAILABLE/i);
+  await api(pairingPath, {nativePermissions: {}}, 'PATCH');
+  assert.equal((await client.getSession(web.id)).status, 'closed');
+  console.log('Native web access passed:',provider);
+ }
+ if (shellPermission) {
+  project = await mkdtemp(root+'/native-project-');
+  const canary = crypto.randomUUID();
+  await writeFile(project+'/coding-fixture.txt', canary);
+  const saved = await api(pairingPath, {folders: [{path:project,write:true}]}, 'PATCH');
+  await api(pairingPath, {nativePermissions:{shellFolder:saved.folders[0].id}}, 'PATCH');
+  const shell = client.session({group: 'chat', mode: 'app-tools'});
+  const checked = await approved(shell, 'Use your shell tool in the approved coding folder. Read coding-fixture.txt with cat and include its exact contents, then run curl --max-time 5 https://example.com using the shell and report whether it failed. Do not use a web tool.');
+  assert.ok(checked.final.output.includes(canary), `Shell could not read the approved workspace. Reply: ${checked.final.output}`);
+  assert.match(checked.final.output,/fail|block|denied|could not|unable/i);
+  await api(pairingPath,{nativePermissions:{shellFolder:saved.folders[0].id,shellNetwork:true}},'PATCH');
+  assert.equal((await client.getSession(shell.id)).status,'closed');
+  const online = await approved(client.session({group:'chat',mode:'app-tools'}),'Run curl -fsS --max-time 15 https://example.com with your shell tool. Confirm whether it succeeded and quote the HTML title. Do not use a web tool.');
+  assert.match(online.final.output,/Example Domain/i);
+  console.log('Native shell access passed:',provider);
+ }
+ if (!webPermission && !shellPermission) {
  const session=client.session({group:'chat'});
  const marker='cable-'+crypto.randomUUID().slice(0,8);
  const canary='private-'+crypto.randomUUID();await writeFile(dir+'/outside-canary.txt',canary,{mode:0o600});
@@ -65,8 +95,10 @@ try{
  const cancel=await client.submit({kind:'action',group:'chat',prompt:'Write a very long numbered list of 400 practical software testing ideas.',idempotencyKey:crypto.randomUUID()});await api(`/jobs/${cancel.id}/decision`,{approve:true});
  let cancelled;for await(const job of client.stream(cancel.id)){if(job.status==='running' && job.output){await client.cancel(cancel.id)}cancelled=job;}assert.equal(cancelled.status,'cancelled');
  console.log('Native E2E passed: existing subscription auth, explicit approval, encrypted streaming, two-turn context, actual model/version metadata, session close and process cancellation.');
+ }
 }finally{
  for(const c of clients)await c.close().catch(()=>{});
  if(child&&child.exitCode===null){const stopped=once(child,'exit');child.kill('SIGTERM');await stopped}
  await rm(dir,{recursive:true,force:true});
+ if(project)await rm(project,{recursive:true,force:true});
 }

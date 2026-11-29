@@ -158,7 +158,7 @@ func (a *App) launchRoutes(mux *http.ServeMux, wrap func(func(http.ResponseWrite
 			a.pairingRequests[in.ID] = request
 			a.notifyConnections()
 		}
-		if request.Options != in.Options || request.AppID != in.AppID || request.AppUser != in.AppUser || request.Name != in.Name || request.PublicKey != in.PublicKey {
+		if !request.Options.Equal(in.Options) || request.AppID != in.AppID || request.AppUser != in.AppUser || request.Name != in.Name || request.PublicKey != in.PublicKey {
 			return fail(409, "identity_mismatch", "The connection identity changed.")
 		}
 		raw, _ := b64.DecodeString(in.Ephemeral)
@@ -182,7 +182,7 @@ func (a *App) launchRoutes(mux *http.ServeMux, wrap func(func(http.ResponseWrite
 		if err != nil {
 			return err
 		}
-		body, _ := json.Marshal(map[string]any{"status": request.Status, "invitation": request.Invitation, "connectionReviewVersion": 1, "filePermissionsVersion": 1})
+		body, _ := json.Marshal(map[string]any{"status": request.Status, "invitation": request.Invitation, "connectionReviewVersion": 1, "filePermissionsVersion": 1, "permissionDefaultsVersion": 1})
 		encrypted, err := sealMessage(cipher, in.ID, "launch", body)
 		if err != nil {
 			return err

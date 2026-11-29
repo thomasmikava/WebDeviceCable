@@ -15,12 +15,37 @@ type Permissions struct {
 	AutomaticApprovals bool `json:"automaticApprovals,omitempty"`
 	Files              bool `json:"files,omitempty"`
 }
+type PermissionDefaults struct {
+	Files     *bool `json:"files,omitempty"`
+	WebAccess *bool `json:"webAccess,omitempty"`
+}
+
+func (d PermissionDefaults) Equal(other PermissionDefaults) bool {
+	return sameDefault(d.Files, other.Files) && sameDefault(d.WebAccess, other.WebAccess)
+}
+
+func sameDefault(a, b *bool) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
 type Options struct {
-	LogoURL              string      `json:"logoURL,omitempty"`
-	RequestedPermissions Permissions `json:"requestedPermissions,omitzero"`
+	PermissionDefaults   PermissionDefaults `json:"permissionDefaults,omitzero"`
+	LogoURL              string             `json:"logoURL,omitempty"`
+	RequestedPermissions Permissions        `json:"requestedPermissions,omitzero"`
 	// UserLabel is how the app names the signed-in user, such as a name or email.
 	// It is shown to the desktop owner only and never used for authorization.
 	UserLabel string `json:"userLabel,omitempty"`
+}
+
+func (o Options) FileDefault() bool {
+	if o.PermissionDefaults.Files != nil {
+		return *o.PermissionDefaults.Files
+	}
+	return o.RequestedPermissions.Files
+}
+
+func (o Options) Equal(other Options) bool {
+	return o.LogoURL == other.LogoURL && o.UserLabel == other.UserLabel && o.RequestedPermissions == other.RequestedPermissions && o.PermissionDefaults.Equal(other.PermissionDefaults)
 }
 
 var ErrUserLabel = errors.New("userLabel must be 1 to 200 characters of visible text, without line breaks or control characters")

@@ -243,6 +243,27 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 		writeJSON(w, 201, result)
 		return nil
 	}))
+	mux.HandleFunc("GET /api/pairings/{id}/native-integrations", control(func(w http.ResponseWriter, r *http.Request) error {
+		if a.state.Pairings[r.PathValue("id")] == nil {
+			return fail(404, "not_found", "Connection not found.")
+		}
+		program, ok := a.program(r.URL.Query().Get("program"))
+		if !ok || program.Type == "custom" {
+			return fail(400, "invalid_program", "Select Codex or Claude Code.")
+		}
+		var items []nativeIntegration
+		var err error
+		a.connectionNetwork(func() { items, err = a.discoverNativeIntegrations(r.Context(), program) })
+		current, exists := a.program(program.ID)
+		if a.closed || !exists || current.hash() != program.hash() {
+			return fail(409, "program_changed", "The AI program changed while its integrations were loading.")
+		}
+		if err != nil {
+			return fail(503, "native_integrations_unavailable", "WDC could not read integrations from this program. Check its installation, profile and sign-in.")
+		}
+		writeJSON(w, 200, map[string]any{"integrations": items})
+		return nil
+	}))
 	mux.HandleFunc("GET /api/pairings/{id}", control(func(w http.ResponseWriter, r *http.Request) error {
 		pairing := a.state.Pairings[r.PathValue("id")]
 		if pairing == nil {
@@ -263,6 +284,8 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			Paused                      *bool                `json:"paused"`
 			LogoID                      *string              `json:"logoId"`
 			Automatic                   *bool                `json:"automatic"`
+			NativePermissions           *NativePermissions   `json:"nativePermissions,omitempty"`
+			NativeLocalProgramsAccepted bool                 `json:"nativeLocalProgramsAccepted,omitempty"`
 			Files                       *bool                `json:"files"`
 			Folders                     *[]FolderGrant       `json:"folders"`
 			Revoke                      bool                 `json:"revoke"`
@@ -333,6 +356,18 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			}
 			in.Folders = &folders
 		}
+		if in.NativePermissions != nil {
+			if !in.NativeLocalProgramsAccepted && in.NativePermissions.addsLocalIntegration(pairing.NativePermissions) {
+				return fail(400, "native_local_consent_required", "Approve local integrations with your OS account access before saving.")
+			}
+			folders := pairing.Folders
+			if in.Folders != nil {
+				folders = *in.Folders
+			}
+			if err := a.validateNativePermissions(*in.NativePermissions, folders); err != nil {
+				return err
+			}
+		}
 		var grants map[string]string
 		if in.Actions != nil {
 			if len(*in.Actions) > 0 && !in.CommandPermissionsAccepted {
@@ -374,7 +409,18 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			if in.Files != nil {
 				a.setFiles(s, id, *in.Files)
 			}
+			if in.NativePermissions != nil && !p.NativePermissions.equal(*in.NativePermissions) {
+				p.NativePermissions = *in.NativePermissions
+				a.cancelNativePermissionWork(s, id)
+			}
 			if in.Folders != nil {
+				if p.NativePermissions.ShellFolder != "" {
+					a.cancelNativePermissionWork(s, id)
+					if _, ok := shellFolder(*in.Folders, p.NativePermissions.ShellFolder); !ok {
+						p.NativePermissions.ShellFolder = ""
+						p.NativePermissions.ShellNetwork = false
+					}
+				}
 				p.Folders = *in.Folders
 				a.cancelPermissionWork(s, id, "permissions_changed")
 			}
@@ -552,7 +598,7 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 		return nil
 	}))
 	mux.HandleFunc("GET /v2/capabilities", paired(func(w http.ResponseWriter, r *http.Request, p *Pairing) error {
-		writeJSON(w, 200, map[string]any{"connectionReviewVersion": 1, "scopedToolsVersion": 1, "toolInputSchemaVersion": 1, "toolOperationDetailsVersion": 1, "limits": wirelimits.Capabilities(), "protocolVersion": 2, "routingVersion": 2, "routingConfigured": routingConfigured(p, ownerSettings(&a.state).Default), "appToolPermissions": "application", "fileTransfer": true, "filePermissionsVersion": 1, "textContextVersion": 1, "toolResultFilesVersion": 1, "nativeFileInputsVersion": 1, "maxTextBytes": a.textLimit(p), "pairing": a.remotePairing(p), "providers": a.remoteCapabilities(p), "actions": a.actionCapabilities(p), "connectionTest": true, "modes": []string{"restricted", "commands", "app-tools", "workspace"}, "leaseSeconds": int(pairingLeaseTTL(p).Seconds()), "remoteAccess": false})
+		writeJSON(w, 200, map[string]any{"connectionReviewVersion": 1, "scopedToolsVersion": 1, "toolInputSchemaVersion": 1, "toolOperationDetailsVersion": 1, "limits": wirelimits.Capabilities(), "protocolVersion": 2, "routingVersion": 2, "routingConfigured": routingConfigured(p, ownerSettings(&a.state).Default), "appToolPermissions": "application", "fileTransfer": true, "filePermissionsVersion": 1, "permissionDefaultsVersion": 1, "textContextVersion": 1, "toolResultFilesVersion": 1, "nativeFileInputsVersion": 1, "maxTextBytes": a.textLimit(p), "pairing": a.remotePairing(p), "providers": a.remoteCapabilities(p), "actions": a.actionCapabilities(p), "connectionTest": true, "modes": []string{"restricted", "commands", "app-tools", "workspace"}, "leaseSeconds": int(pairingLeaseTTL(p).Seconds()), "remoteAccess": false})
 		return nil
 	}))
 	mux.HandleFunc("GET /v2/actions", paired(func(w http.ResponseWriter, r *http.Request, p *Pairing) error {
