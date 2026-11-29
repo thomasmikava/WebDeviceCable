@@ -14,13 +14,13 @@ const { connection } = await BridgeClient.requestPairing({
   appId: 'writer.example', name: 'Writer', appUser: signedInUser.id,
   logoURL: 'https://writer.example/logo.png',
   userLabel: signedInUser.email,
-  requestedPermissions: { automaticApprovals: true, files: true },
+  permissionDefaults: { files: true, webAccess: true },
 });
 ```
 
 `userLabel` is optional: how your app names the signed-in user, such as their name or email. WDC shows it next to your website so the user can tell accounts apart. It is one line of text, at most 200 characters, and is never used for access; `appUser` stays the account identity. Leave it out and WDC shows nothing in its place.
 
-Logo and approval suggestions use [connection review](connection-review.md); the new optional file suggestion requires the [file-permission candidate](file-permissions.md). Automatic approvals start off, even when requested by the app; the owner must enable them and confirm before Connect. The logo appears as app identity; replacement, upload and removal are available in the connected app’s settings. Omitting `automaticApprovals` retains Ask each time. Existing pairings are unchanged.
+The owner reviews the app’s file and web defaults in WDC. The SDK maps the file default to the legacy review field when needed. Web access requires a desktop that supports the new default. To use owner-approved native tools in a text chat without app callbacks, open `client.session({ mode: 'app-tools' })`. Automatic approvals always start off and require the owner to enable and confirm them. See [connection review](connection-review.md) for the pairing controls.
 
 The packaged application registers `webdevicecable://connect`. The SDK opens a small connection window, offers to launch WDC and waits for explicit approval on **Connections**. The launch URL carries a public key, request ID and origin, never an invitation or control secret. The installed launcher enables a bounded rendezvous; the browser then proves possession of that key using its actual Origin. Invitation delivery is signed and encrypted, and the invitation is bound to the requesting key. Requests expire after five minutes.
 

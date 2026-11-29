@@ -66,7 +66,10 @@ func nativeOutput(path, dir string, args ...string) (string, error) {
 	return nativeOutputContext(context.Background(), path, dir, args...)
 }
 func nativeOutputContext(parent context.Context, path, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	return nativeOutputWithin(parent, 3*time.Second, path, dir, args...)
+}
+func nativeOutputWithin(parent context.Context, budget time.Duration, path, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	program := contextProgram(parent)
 	args = append(append([]string{}, program.Arguments...), args...)

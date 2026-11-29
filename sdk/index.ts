@@ -49,7 +49,7 @@ export interface Capability {
 }
 export interface ActionArgument { name: string; title?: string; type?: string; default?: string; rejectNull?: boolean; choices?: { title?: string; value: string }[] }
 export interface CommandAction { id: string; title?: string; arguments: ActionArgument[] | null; timeout: number; available: boolean; sessions: boolean }
-export interface Capabilities {filePermissionsVersion?:number;textContextVersion?:number;toolResultFilesVersion?:number;toolInputSchemaVersion?:number;toolOperationDetailsVersion?:number;connectionReviewVersion?:number;scopedToolsVersion?:number; limits?:Record<string,number>;routingVersion?: number; routingConfigured?: boolean; appToolPermissions?:'application';fileTransfer:boolean;nativeFileInputsVersion?:number;maxTextBytes:number; protocolVersion: 2; pairing: Pairing; providers: Capability[]; actions: CommandAction[]; connectionTest: boolean; leaseSeconds: number; modes: string[]; remoteAccess: false }
+export interface Capabilities {permissionDefaultsVersion?:number;filePermissionsVersion?:number;textContextVersion?:number;toolResultFilesVersion?:number;toolInputSchemaVersion?:number;toolOperationDetailsVersion?:number;connectionReviewVersion?:number;scopedToolsVersion?:number; limits?:Record<string,number>;routingVersion?: number; routingConfigured?: boolean; appToolPermissions?:'application';fileTransfer:boolean;nativeFileInputsVersion?:number;maxTextBytes:number; protocolVersion: 2; pairing: Pairing; providers: Capability[]; actions: CommandAction[]; connectionTest: boolean; leaseSeconds: number; modes: string[]; remoteAccess: false }
 const done = (job: Job) => ['completed', 'cancelled', 'timed_out', 'blocked', 'interrupted', 'failed'].includes(job.status);
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 async function json<T>(response: Response): Promise<T> {
@@ -83,9 +83,13 @@ export interface ToolOperationRecord extends ToolOperation {callId:string;toolId
 export interface ToolCallbackContext {reportOperation:(operation:ToolOperation)=>Promise<void>;idempotencyKey:string;jobId:string;conversationId?:string;requestIdempotencyKey:string;toolSetHash:string;signal:AbortSignal}
 export interface AppTool extends AppToolDefinition {execute:(args:Record<string,unknown>,context:ToolCallbackContext)=>unknown|Promise<unknown>}
 /** App tool metadata is descriptive; its app owns authorization. Legacy grants is always empty. */
-export interface PermissionStatus {files:boolean;automaticApprovals:boolean;tools:Record<string,AppToolDefinition&{hash:string}>;grants:Record<string,{hash:string;automatic:boolean}>;folders:{id:string;name:string;write:boolean;automatic:boolean}[]}
+export interface PermissionStatus {webAccess?:boolean;files:boolean;automaticApprovals:boolean;tools:Record<string,AppToolDefinition&{hash:string}>;grants:Record<string,{hash:string;automatic:boolean}>;folders:{id:string;name:string;write:boolean;automatic:boolean}[]}
 /** Suggestions reviewed by the desktop owner before connecting. */
+export interface PermissionDefaults { files?: boolean; webAccess?: boolean }
+
 export interface ConnectionReviewOptions {
+  /** Initial choices on the desktop review. The owner can change them before connecting. */
+  permissionDefaults?: PermissionDefaults;
   logoURL?: string;
   requestedPermissions?: { automaticApprovals?: boolean; files?:boolean };
   /** How your app names the signed-in user, such as their name or email. WDC shows it beside your website; it is never used for access. Older WDC versions ignore it. */
@@ -105,8 +109,16 @@ export function connectionReviewOptions(options: ConnectionReviewOptions, origin
     if (typeof options.logoURL !== 'string' || options.logoURL.length > 2048 || url.username || url.password || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname) && (!origin || url.origin === origin)))) throw new BridgeError('invalid_logo', 'Supply a logo HTTPS URL, or the app’s loopback HTTP URL.', 400);
   }
   if (options.requestedPermissions !== undefined && (typeof options.requestedPermissions !== 'object' || options.requestedPermissions === null || Array.isArray(options.requestedPermissions) || Object.entries(options.requestedPermissions).some(([key,value]) => !['automaticApprovals','files'].includes(key) || value !== undefined && typeof value !== 'boolean'))) throw new BridgeError('invalid_permissions', 'automaticApprovals and files must be booleans.', 400);
+  if (options.permissionDefaults !== undefined && (typeof options.permissionDefaults !== 'object' || options.permissionDefaults === null || Array.isArray(options.permissionDefaults) || Object.entries(options.permissionDefaults).some(([key,value]) => !['files','webAccess'].includes(key) || value !== undefined && typeof value !== 'boolean'))) throw new BridgeError('invalid_permissions', 'files and webAccess must be booleans.', 400);
   if (options.userLabel !== undefined && options.userLabel !== '' && !validUserLabel(options.userLabel)) throw new BridgeError('invalid_user_label', 'userLabel must be one line of visible text, at most 200 characters.', 400);
-  return {...(options.logoURL ? {logoURL:options.logoURL} : {}), ...(options.requestedPermissions ? {requestedPermissions:{...options.requestedPermissions}} : {}), ...(options.userLabel ? {userLabel:options.userLabel} : {})};
+  return {...(options.logoURL ? {logoURL:options.logoURL} : {}), ...(options.requestedPermissions ? {requestedPermissions:{...options.requestedPermissions}} : {}), ...(options.userLabel ? {userLabel:options.userLabel} : {}), ...(options.permissionDefaults ? {permissionDefaults:{...options.permissionDefaults}} : {})};
+}
+/** Preserve the existing file choice when an older peer cannot show web access. */
+export function legacyPermissionDefaults(options: ConnectionReviewOptions): ConnectionReviewOptions {
+  const {permissionDefaults, ...legacy} = options;
+  if (permissionDefaults?.files !== undefined)
+    legacy.requestedPermissions = {...legacy.requestedPermissions, files:permissionDefaults.files};
+  return legacy;
 }
 export interface ClientOptions { minimumRoutingVersion?: number; baseURL?: string; connection: ConnectionKeys; origin?: string; groups?: ActionGroups; account?: {appId: string; appUser: string} }
 export interface BridgeTransport {
@@ -259,9 +271,12 @@ export class BridgeClient {
       const receive = (event: MessageEvent) => {
         if (event.source !== popup || event.origin !== endpoint || event.data?.requestId !== requestId) return;
         if (event.data.type === 'wdc:pairing-ready') {
-          if(options.requestedPermissions?.files && event.data.filePermissionsVersion!==1){fail(new BridgeError('desktop_update_required','Update WDC desktop to review file access.',409));return;}
+          const review = event.data.permissionDefaultsVersion === 1
+            ? connectionReviewOptions(options, window.location.origin)
+            : legacyPermissionDefaults(connectionReviewOptions(options, window.location.origin));
+          if((review.permissionDefaults?.files ?? review.requestedPermissions?.files) && event.data.filePermissionsVersion!==1){fail(new BridgeError('desktop_update_required','Update WDC desktop to review file access.',409));return;}
           if ((options.logoURL || options.requestedPermissions) && event.data.connectionReviewVersion !== 1) { fail(new BridgeError('desktop_update_required','Update WDC desktop to 0.2.1 or later to review this app’s logo and requested permissions.',409)); return; }
-          popup.postMessage({type:'wdc:pairing-request',requestId,appId:options.appId,name:options.name,appUser:options.appUser,...connectionReviewOptions(options,window.location.origin)},endpoint);
+          popup.postMessage({type:'wdc:pairing-request',requestId,appId:options.appId,name:options.name,appUser:options.appUser,...review},endpoint);
         }
         if (event.data.type === 'wdc:pairing-rejected') fail(new BridgeError('pairing_declined','Connection declined in WebDeviceCable.',403,{category:'permission'}));
         if (event.data.type === 'wdc:pairing-approved' && typeof event.data.invitation === 'string' && !settling) {
@@ -295,8 +310,12 @@ export class BridgeClient {
           let result;
           try {result=await launchRequest(endpoint,origin,keys,{requestId,appId:options.appId,name:options.name,appUser:options.appUser,...review},pinned);}
           catch(error){
-            // Desktops before 0.2.7 reject the unknown field. The label is only shown to the owner, so connect without it.
-            if(!(error instanceof BridgeError&&error.code==='user_label_unsupported'))throw error;
+            if (!(error instanceof BridgeError)) throw error;
+            if (error.code === 'permission_defaults_unsupported') {
+              review = legacyPermissionDefaults(review);
+              continue;
+            }
+            if (error.code !== 'user_label_unsupported') throw error;
             const {userLabel:_,...rest}=review;review=rest;continue;
           }
           pinned=result.identity;

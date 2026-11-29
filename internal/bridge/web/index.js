@@ -35,9 +35,18 @@ export function connectionReviewOptions(options, origin) {
     }
     if (options.requestedPermissions !== undefined && (typeof options.requestedPermissions !== 'object' || options.requestedPermissions === null || Array.isArray(options.requestedPermissions) || Object.entries(options.requestedPermissions).some(([key, value]) => !['automaticApprovals', 'files'].includes(key) || value !== undefined && typeof value !== 'boolean')))
         throw new BridgeError('invalid_permissions', 'automaticApprovals and files must be booleans.', 400);
+    if (options.permissionDefaults !== undefined && (typeof options.permissionDefaults !== 'object' || options.permissionDefaults === null || Array.isArray(options.permissionDefaults) || Object.entries(options.permissionDefaults).some(([key, value]) => !['files', 'webAccess'].includes(key) || value !== undefined && typeof value !== 'boolean')))
+        throw new BridgeError('invalid_permissions', 'files and webAccess must be booleans.', 400);
     if (options.userLabel !== undefined && options.userLabel !== '' && !validUserLabel(options.userLabel))
         throw new BridgeError('invalid_user_label', 'userLabel must be one line of visible text, at most 200 characters.', 400);
-    return { ...(options.logoURL ? { logoURL: options.logoURL } : {}), ...(options.requestedPermissions ? { requestedPermissions: { ...options.requestedPermissions } } : {}), ...(options.userLabel ? { userLabel: options.userLabel } : {}) };
+    return { ...(options.logoURL ? { logoURL: options.logoURL } : {}), ...(options.requestedPermissions ? { requestedPermissions: { ...options.requestedPermissions } } : {}), ...(options.userLabel ? { userLabel: options.userLabel } : {}), ...(options.permissionDefaults ? { permissionDefaults: { ...options.permissionDefaults } } : {}) };
+}
+/** Preserve the existing file choice when an older peer cannot show web access. */
+export function legacyPermissionDefaults(options) {
+    const { permissionDefaults, ...legacy } = options;
+    if (permissionDefaults?.files !== undefined)
+        legacy.requestedPermissions = { ...legacy.requestedPermissions, files: permissionDefaults.files };
+    return legacy;
 }
 export class BridgeJobError extends BridgeError {
     job;
@@ -265,7 +274,10 @@ export class BridgeClient {
                 if (event.source !== popup || event.origin !== endpoint || event.data?.requestId !== requestId)
                     return;
                 if (event.data.type === 'wdc:pairing-ready') {
-                    if (options.requestedPermissions?.files && event.data.filePermissionsVersion !== 1) {
+                    const review = event.data.permissionDefaultsVersion === 1
+                        ? connectionReviewOptions(options, window.location.origin)
+                        : legacyPermissionDefaults(connectionReviewOptions(options, window.location.origin));
+                    if ((review.permissionDefaults?.files ?? review.requestedPermissions?.files) && event.data.filePermissionsVersion !== 1) {
                         fail(new BridgeError('desktop_update_required', 'Update WDC desktop to review file access.', 409));
                         return;
                     }
@@ -273,7 +285,7 @@ export class BridgeClient {
                         fail(new BridgeError('desktop_update_required', 'Update WDC desktop to 0.2.1 or later to review this app’s logo and requested permissions.', 409));
                         return;
                     }
-                    popup.postMessage({ type: 'wdc:pairing-request', requestId, appId: options.appId, name: options.name, appUser: options.appUser, ...connectionReviewOptions(options, window.location.origin) }, endpoint);
+                    popup.postMessage({ type: 'wdc:pairing-request', requestId, appId: options.appId, name: options.name, appUser: options.appUser, ...review }, endpoint);
                 }
                 if (event.data.type === 'wdc:pairing-rejected')
                     fail(new BridgeError('pairing_declined', 'Connection declined in WebDeviceCable.', 403, { category: 'permission' }));
@@ -334,8 +346,13 @@ export class BridgeClient {
                         result = await launchRequest(endpoint, origin, keys, { requestId, appId: options.appId, name: options.name, appUser: options.appUser, ...review }, pinned);
                     }
                     catch (error) {
-                        // Desktops before 0.2.7 reject the unknown field. The label is only shown to the owner, so connect without it.
-                        if (!(error instanceof BridgeError && error.code === 'user_label_unsupported'))
+                        if (!(error instanceof BridgeError))
+                            throw error;
+                        if (error.code === 'permission_defaults_unsupported') {
+                            review = legacyPermissionDefaults(review);
+                            continue;
+                        }
+                        if (error.code !== 'user_label_unsupported')
                             throw error;
                         const { userLabel: _, ...rest } = review;
                         review = rest;

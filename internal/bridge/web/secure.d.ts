@@ -84,6 +84,10 @@ export declare function launchRequest(endpoint: string, origin: string, keys: {
         automaticApprovals?: boolean;
         files?: boolean;
     };
+    permissionDefaults?: {
+        files?: boolean;
+        webAccess?: boolean;
+    };
     userLabel?: string;
 }, pinned?: RunnerIdentity): Promise<{
     identity: RunnerIdentity;

@@ -1,5 +1,5 @@
 /** Backend-only SDK. The project relay verifies the desktop's protocol-v2 frames. */
-import { BridgeClient, BridgeError, connectionReviewOptions } from './index.js';
+import { BridgeClient, BridgeError, connectionReviewOptions, legacyPermissionDefaults } from './index.js';
 import type { ActionGroups, BridgeTransport, ConnectionReviewOptions } from './index.js';
 import { nonce } from './secure.js';
 export { BridgeError, BridgeJobError } from './index.js';
@@ -115,12 +115,13 @@ export class RelayClient extends BridgeClient {
     return relayRequest(this.relay,'/relay/v1/connections/'+this.relay.connectionId,{headers:{'X-WDC-Account':this.relay.account.appUser}});
   }
   static enroll(options: Pick<RelayOptions,'baseURL'|'apiKey'> & ConnectionReviewOptions & {appUser:string}):Promise<RelayEnrollment>{
-    const suggestions=connectionReviewOptions(options);
+    let suggestions=connectionReviewOptions(options);
     return (async()=>{
-      if(options.logoURL||options.requestedPermissions||suggestions.userLabel){
-        let capability:{connectionReviewVersion?:number;filePermissionsVersion?:number;userLabelVersion?:number}={};
+      if(options.logoURL||options.requestedPermissions||options.permissionDefaults||suggestions.userLabel){
+        let capability:{connectionReviewVersion?:number;filePermissionsVersion?:number;userLabelVersion?:number;permissionDefaultsVersion?:number}={};
         try{capability=await relayRequest(options,'/relay/v1/capabilities');}catch(error){if(!(error instanceof BridgeError&&error.status===404))throw error;if(options.logoURL||options.requestedPermissions)throw new BridgeError('relay_update_required','Update the WDC relay to 0.2.1 or later to review connection settings.',409);}
-        if(options.requestedPermissions?.files && capability.filePermissionsVersion!==1)throw new BridgeError('relay_update_required','Update the WDC relay to review file access.',409);
+        if(capability.permissionDefaultsVersion!==1)suggestions=legacyPermissionDefaults(suggestions);
+        if((suggestions.permissionDefaults?.files ?? suggestions.requestedPermissions?.files) && capability.filePermissionsVersion!==1)throw new BridgeError('relay_update_required','Update the WDC relay to review file access.',409);
         if((options.logoURL||options.requestedPermissions)&&capability.connectionReviewVersion!==1)throw new BridgeError('relay_update_required','Update the WDC relay to 0.2.1 or later to review connection settings.',409);
         // Relays before 0.2.7 reject the label. It is only shown to the desktop owner, so enroll without it.
         if(capability.userLabelVersion!==1)delete suggestions.userLabel;

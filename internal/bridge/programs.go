@@ -207,6 +207,9 @@ func (a *App) programForJob(jobID string) (AIProgram, error) {
 	return p, nil
 }
 func (a *App) invalidateProgram(s *State, id, code string) {
+	for _, p := range s.Pairings {
+		delete(p.NativePermissions.Integrations, id)
+	}
 	for _, c := range s.Conversations {
 		if c.Plan != nil && c.Plan.Provider == id && c.Status == "open" {
 			c.Status = "closed"

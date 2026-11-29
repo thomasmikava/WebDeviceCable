@@ -35,9 +35,10 @@ type Routing struct {
 }
 type ExecutionPlan struct {
 	ExecutionTarget
-	ProgramHash string `json:"programHash,omitempty"`
-	Kind        string `json:"kind"`
-	ActionHash  string `json:"actionHash,omitempty"`
+	NativePermissions NativePermissions `json:"nativePermissions,omitzero"`
+	ProgramHash       string            `json:"programHash,omitempty"`
+	Kind              string            `json:"kind"`
+	ActionHash        string            `json:"actionHash,omitempty"`
 }
 type ExecutionMetadata struct {
 	ToolSetHash   string `json:"toolSetHash,omitempty"`
@@ -225,6 +226,9 @@ func (a *App) resolvePlan(p *Pairing, request JobRequest) (*ExecutionPlan, error
 		plan.ProgramHash = program.hash()
 	}
 	program, _ := a.program(target.Provider)
+	if plan.Kind == "text" && nativePermissionMode(request.Mode) && (program.Type == "codex" || program.Type == "claude") {
+		plan.NativePermissions = p.NativePermissions.forProgram(program.ID)
+	}
 	if plan.Kind != "text" && plan.Kind != "command" && program.Type != "codex" {
 		return nil, fail(400, "invalid_job", "Image operations require Codex.")
 	}
@@ -362,6 +366,7 @@ func (a *App) remotePairing(p *Pairing) Pairing {
 	c.Routing = Routing{}
 	c.Actions = nil
 	c.ProgramGrants = nil
+	c.NativePermissions = NativePermissions{WebAccess: p.NativePermissions.WebAccess}
 	return c
 }
 func (a *App) closeConversations(s *State, pairingID, code string, now time.Time) {

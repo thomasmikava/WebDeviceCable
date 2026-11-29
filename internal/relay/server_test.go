@@ -156,7 +156,7 @@ func TestConnectionSuggestionsRequireReviewCapableDesktop(t *testing.T) {
 		s.Handler().ServeHTTP(w, r)
 		return w.Code, w.Body.Bytes()
 	}
-	status, body := request("/relay/v1/enrollments", project.APIKey, map[string]any{"appUser": "alice", "logoURL": project.Project.Origin + "/logo.svg", "requestedPermissions": map[string]bool{"automaticApprovals": true}, "userLabel": "Alice Example"})
+	status, body := request("/relay/v1/enrollments", project.APIKey, map[string]any{"appUser": "alice", "logoURL": project.Project.Origin + "/logo.svg", "requestedPermissions": map[string]bool{"automaticApprovals": true}, "permissionDefaults": map[string]bool{"webAccess": true}, "userLabel": "Alice Example"})
 	if status != 201 {
 		t.Fatal(status, string(body))
 	}
@@ -178,7 +178,7 @@ func TestConnectionSuggestionsRequireReviewCapableDesktop(t *testing.T) {
 	}
 	// An unsupported desktop must neither consume the code nor change its suggestions.
 	status, body = request("/connector/v1/inspect", "", map[string]string{"code": enrollment.Code})
-	if status != 200 || !bytes.Contains(body, []byte(`"automaticApprovals":true`)) || !bytes.Contains(body, []byte("/logo.svg")) || !bytes.Contains(body, []byte(`"userLabel":"Alice Example"`)) {
+	if status != 200 || !bytes.Contains(body, []byte(`"automaticApprovals":true`)) || !bytes.Contains(body, []byte(`"permissionDefaults":{"webAccess":true}`)) || !bytes.Contains(body, []byte("/logo.svg")) || !bytes.Contains(body, []byte(`"userLabel":"Alice Example"`)) {
 		t.Fatal(status, string(body))
 	}
 	inv.ConnectionReviewVersion = 1

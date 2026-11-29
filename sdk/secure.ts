@@ -235,7 +235,7 @@ export class SecureTransport {
 }
 
 /** Signed launch rendezvous. The invitation itself is encrypted to an ephemeral key. */
-export async function launchRequest(endpoint:string, origin:string, keys:{privateKey:CryptoKey;publicKey:string}, details:{requestId:string;appId:string;name:string;appUser:string;logoURL?:string;requestedPermissions?:{automaticApprovals?:boolean;files?:boolean};userLabel?:string}, pinned?:RunnerIdentity):Promise<{identity:RunnerIdentity;status:string;invitation:string}> {
+export async function launchRequest(endpoint:string, origin:string, keys:{privateKey:CryptoKey;publicKey:string}, details:{requestId:string;appId:string;name:string;appUser:string;logoURL?:string;requestedPermissions?:{automaticApprovals?:boolean;files?:boolean};permissionDefaults?:{files?:boolean;webAccess?:boolean};userLabel?:string}, pinned?:RunnerIdentity):Promise<{identity:RunnerIdentity;status:string;invitation:string}> {
   endpoint=localURL(endpoint);checkOrigin(origin);
   try {
   const ephemeral=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
@@ -244,6 +244,7 @@ export async function launchRequest(endpoint:string, origin:string, keys:{privat
   const bytes=encode.encode(JSON.stringify(request)), signature=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes);
   const response=await fetch(endpoint+'/v2/connect',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000),headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify({payload:base64url(bytes),signature:base64url(new Uint8Array(signature))})});
   if(!response.ok) {
+    if(response.status===400&&details.permissionDefaults)throw new BridgeError('permission_defaults_unsupported','This desktop does not support permission defaults.',400);
     if(response.status===400&&details.userLabel)throw new BridgeError('user_label_unsupported','This WDC desktop does not show account labels.',400);
     if(response.status===400&&(details.logoURL||details.requestedPermissions))throw new BridgeSecurityError('The requested connection settings could not be verified. Update WDC desktop to 0.2.1 or later and try again. No unsigned approval was accepted.');
     throw new BridgeError('launch_required','Open WebDeviceCable to continue.',response.status);
@@ -260,7 +261,7 @@ export async function launchRequest(endpoint:string, origin:string, keys:{privat
   if(envelope.sessionId!==details.requestId)throw new BridgeSecurityError('Launch channel mismatch.');
   const plaintext=await crypto.subtle.decrypt({name:'AES-GCM',iv:unbase64url(envelope.iv),additionalData:encode.encode(`ai-bridge/v2/${details.requestId}/launch`),tagLength:128},key,unbase64url(envelope.data));
   const result=JSON.parse(decode.decode(new Uint8Array(plaintext))) as {status:string;invitation:string;connectionReviewVersion?:number;filePermissionsVersion?:number};
-  if(details.requestedPermissions?.files && result.filePermissionsVersion!==1)throw new BridgeError('desktop_update_required','Update WDC desktop to review file access.',409);
+  if((details.permissionDefaults?.files ?? details.requestedPermissions?.files) && result.filePermissionsVersion!==1)throw new BridgeError('desktop_update_required','Update WDC desktop to review file access.',409);
   if((details.logoURL||details.requestedPermissions)&&result.connectionReviewVersion!==1)throw new BridgeError('desktop_update_required','Update WDC desktop to 0.2.1 or later to review this app’s logo and requested permissions.',409);
   if(result.invitation){const invitation=parseInvitation(result.invitation);if(invitation.publicKey!==identity.publicKey||invitation.deviceId!==identity.deviceId||invitation.endpoint!==endpoint)throw new BridgeSecurityError('Invitation changed the approved runner identity.');}
   if(!/^[a-f0-9]{64}$/.test(identity.deviceId)||!['pending','approved','rejected'].includes(result.status)||typeof result.invitation!=='string')throw new BridgeSecurityError('Invalid launch approval.');

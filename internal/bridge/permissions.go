@@ -424,9 +424,7 @@ func (a *App) permissionRoutes(mux *http.ServeMux, paired func(func(http.Respons
 		}
 
 		if err := a.update(func(s *State) error {
-			pair := s.Pairings[p.ID]
-			pair.Folders = folders
-			a.cancelPermissionWork(s, p.ID, "permissions_changed")
+			a.replaceFolderGrants(s, s.Pairings[p.ID], folders)
 			return nil
 		}); err != nil {
 			return err
@@ -506,8 +504,28 @@ func permissionSummary(p *Pairing) map[string]any {
 	}
 	tools := map[string]AppTool{}
 	// Preserve the old response shape without implying WDC grants app actions.
-	return map[string]any{"files": p.Files, "automaticApprovals": p.Automatic, "tools": tools, "grants": map[string]ToolGrant{}, "folders": folders}
+	return map[string]any{"webAccess": p.NativePermissions.WebAccess, "files": p.Files, "automaticApprovals": p.Automatic, "tools": tools, "grants": map[string]ToolGrant{}, "folders": folders}
 }
+
+// Both control APIs revoke native access tied to a folder that has been
+// removed, downgraded, or replaced under the same grant ID.
+func (a *App) replaceFolderGrants(s *State, p *Pairing, folders []FolderGrant) {
+	revoked := func(id string) bool {
+		return nativeFolderRevoked(p.Folders, folders, id)
+	}
+	changed := p.NativePermissions.revokeProjectIntegrations(revoked)
+	if id := p.NativePermissions.ShellFolder; id != "" && revoked(id) {
+		p.NativePermissions.ShellFolder = ""
+		p.NativePermissions.ShellNetwork = false
+		changed = true
+	}
+	if changed {
+		a.cancelNativePermissionWork(s, p.ID)
+	}
+	p.Folders = folders
+	a.cancelPermissionWork(s, p.ID, "permissions_changed")
+}
+
 func (a *App) prepareFolderGrants(folders []FolderGrant) ([]FolderGrant, error) {
 	if len(folders) > 16 {
 		return nil, fail(400, "grant_limit", "Too many grants.")

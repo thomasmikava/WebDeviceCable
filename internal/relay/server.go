@@ -243,7 +243,7 @@ func (s *Server) Handler() http.Handler {
 		if s.project(w, r) == nil {
 			return
 		}
-		jsonOut(w, 200, map[string]any{"connectionReviewVersion": 1, "filePermissionsVersion": 1, "userLabelVersion": 1, "scopedToolsVersion": 1, "toolInputSchemaVersion": 1, "toolOperationDetailsVersion": 1, "limits": wirelimits.Capabilities()})
+		jsonOut(w, 200, map[string]any{"connectionReviewVersion": 1, "filePermissionsVersion": 1, "userLabelVersion": 1, "permissionDefaultsVersion": 1, "scopedToolsVersion": 1, "toolInputSchemaVersion": 1, "toolOperationDetailsVersion": 1, "limits": wirelimits.Capabilities()})
 	})
 	m.HandleFunc("POST /relay/v1/enrollments", s.enroll)
 	m.HandleFunc("POST /connector/v1/inspect", s.inspect)
@@ -326,7 +326,13 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.projects[t.ProjectID]
-	jsonOut(w, 200, map[string]any{"appId": p.AppID, "name": p.Name, "origin": p.Origin, "appUser": t.AppUser, "connectionId": t.ConnectionID, "logoURL": t.LogoURL, "requestedPermissions": t.RequestedPermissions, "userLabel": t.UserLabel})
+	legacyPermissions := t.RequestedPermissions
+	legacyPermissions.Files = t.FileDefault()
+	out := map[string]any{"appId": p.AppID, "name": p.Name, "origin": p.Origin, "appUser": t.AppUser, "connectionId": t.ConnectionID, "logoURL": t.LogoURL, "requestedPermissions": legacyPermissions, "userLabel": t.UserLabel}
+	if t.PermissionDefaults.Files != nil || t.PermissionDefaults.WebAccess != nil {
+		out["permissionDefaults"] = t.PermissionDefaults
+	}
+	jsonOut(w, 200, out)
 }
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Code, Invitation, Token string }
@@ -346,7 +352,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "identity_mismatch")
 		return
 	}
-	if t.RequestedPermissions.Files && inv.FilePermissionsVersion != 1 {
+	if t.FileDefault() && inv.FilePermissionsVersion != 1 {
 		problem(w, 409, "desktop_update_required")
 		return
 	}

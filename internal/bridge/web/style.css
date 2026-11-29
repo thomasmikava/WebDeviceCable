@@ -328,6 +328,24 @@ dialog > form, #invite-result, #connect-start { display: flex; flex-direction: c
 .access-value { color: var(--muted); font-size: var(--font-label); white-space: nowrap; }
 .access-list > .permission-revocation-note { padding: 0 0 14px; color: var(--warning); }
 .access-list > .permission-revocation-note[hidden] { display: none; }
+.native-overview, .integration-controls { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.native-overview { display: grid; }
+.access-list > .native-overview { border-bottom: 1px solid var(--border); }
+.native-shell-field { padding-block: 12px; border-top: 1px solid var(--border); }
+.native-overview > .access-switch:last-child { border-top: 1px solid var(--border); }
+.native-shell-field .text-button, .integration-controls .text-button { justify-self: start; color: var(--accent); }
+.integration-controls { display: grid; gap: 14px; }
+.integration-controls label { margin: 0; }
+.integration-controls .select-wrap { min-width: 0; }
+.integration-status { margin: 0; }
+.integration-actions { margin: 0 0 8px; flex-wrap: wrap; }
+.integration-choice { border-top: 1px solid var(--border); }
+.integration-stale { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.integration-stale + .integration-actions { margin-top: 8px; }
+.integration-stale small { display: block; color: var(--warning); }
+.integration-stale .actions { margin: 0; flex-wrap: wrap; }
+.permission-impact { max-height: min(25vh, 8rem); overflow: auto; overflow-wrap: anywhere; margin: 0; padding: 12px 28px; border-top: 1px solid var(--border); color: var(--warning); font-size: var(--font-meta); line-height: var(--leading-body); }
+@media (max-width: 560px) { .permission-impact { padding-inline: 20px; } }
 input.switch { appearance: none; -webkit-appearance: none; position: relative; width: 40px; height: 24px; min-height: 0; margin: 0; padding: 0; flex: none; border: 0; border-radius: 12px; background: var(--input-border); cursor: pointer; transition: background-color .15s; }
 input.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text); transition: transform .15s, background-color .15s; }
 input.switch:checked { background: var(--accent); }
@@ -366,6 +384,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; text-o
 .advanced > summary { display: flex; align-items: center; gap: 10px; min-height: 42px; font-size: var(--font-label); color: var(--muted); }
 .advanced[open] > summary { color: var(--text); margin-bottom: 12px; }
 .permission-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: var(--font-label); color: var(--muted); margin: 6px 0 16px; }
+#invite-access-label { flex: 0 1 auto; white-space: normal; text-align: right; }
 .pairing-start { padding-top: 12px; padding-bottom: 28px; }
 .pairing-start h3 { margin: 25px 0 10px; }
 .pairing-start p { margin: 0 0 12px; line-height: 1.7; }

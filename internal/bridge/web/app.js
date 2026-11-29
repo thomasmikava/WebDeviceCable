@@ -310,6 +310,9 @@ function route() {
   const view = ['apps','activity','commands','settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'apps';
   if (currentView && currentView !== view) { document.querySelectorAll('.app-menu[open]').forEach(menu => {menu.open=false;}); window.scrollTo({top:0,behavior:'instant'}); }
   currentView = view;
+  const notice=$('notification-hint'),requests=$('connection-requests'),main=$('main-content');
+  if(view==='apps'){if(requests.nextElementSibling!==notice)requests.after(notice);}
+  else if(main.firstElementChild!==notice)main.prepend(notice);
   for (const section of document.querySelectorAll('[data-page]')) section.hidden = section.dataset.page !== view;
   for (const link of document.querySelectorAll('[data-view]')) { const active = link.dataset.view === view; link.classList.toggle('active', active); if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); }
 }
@@ -404,6 +407,12 @@ function connectionTile(label,action,ariaLabel,value,detail,onclick,{attention=f
     el('span',{class:'tile-value'},mark??null,el('span',{},value)),
     el('span',{class:`tile-detail${attention?' attention':''}`},detail));
 }
+function accessSummary(files, native={}, folderCount=0, commandCount=0){
+  const integrations=Object.values(native.integrations??{}).flat().length;
+  const shell=native.shellFolder ? (native.shellNetwork?'Shell online':'Shell on') : 'Shell off';
+  return [native.webAccess?'Web on':'Web off',shell,integrations?`${integrations} integration${integrations===1?'':'s'}`:'',
+    files?'Files on':'Files off',folderCount?`${folderCount} folder${folderCount===1?'':'s'}`:'',commandCount?`${commandCount} command${commandCount===1?'':'s'}`:''].filter(Boolean).join(' · ');
+}
 function appRow(pair) {
   const overrides = Object.keys(pair.routing?.groups ?? {}).filter(id=>{const t=connectionRoute(pair,id);return t.provider||t.action;}),resolved=connectionRoute(pair),target=resolved.provider||resolved.action?resolved:null;
   const pending = state.jobs.filter(job => job.pairingId === pair.id && job.status === 'awaiting_approval').length+(state.permissions??[]).filter(request=>request.pairingId===pair.id).length;
@@ -420,8 +429,8 @@ function appRow(pair) {
   const programValue=target ? [targetLabel(target),target.provider&&target.reasoning?reasoningLabel(target.reasoning):''].filter(Boolean).join(' · ') : overrides.length ? 'Set per workflow' : 'Choose a program';
   const programDetail=checking?'Checking…':unavailable?'Unavailable for this app':commandMissing?'Review command access':setupNeeded?'Needed before requests can run':overrides.length?`${overrides.length} workflow${overrides.length===1?'':'s'} customized`:pair.routing?.default?'Custom for this app':'Same as global';
   const program=connectionTile('AI program','Programs and models',`Programs and models for ${pair.name}`,programValue,programDetail,()=>openRouting(pair),{attention:setupNeeded||unavailable||commandMissing,mark:target?.provider?providerMark(target.provider,true):target?.action?icon('terminal'):null});
-  const accessDetail=[pair.files?'Files on':'Files off',...(folderCount?[`${folderCount} folder${folderCount===1?'':'s'}`]:[]),...(granted?[`${granted} command${granted===1?'':'s'}`]:[])].join(' · ');
-  const access=connectionTile('Access','Access',`Access for ${pair.name}`,pair.automatic?'Runs automatically':'Asks each time',grants!==granted?'Review command access':accessDetail,()=>openAppPermissions(pair),{attention:grants!==granted});
+  const accessDetail=accessSummary(pair.files,pair.nativePermissions,folderCount,granted);
+  const access=connectionTile('Access','Access',`Access for ${pair.name}`,pair.automatic?'Runs automatically':'Asks each time',grants!==granted?`Review command access · ${accessDetail}`:accessDetail,()=>openAppPermissions(pair),{attention:grants!==granted});
   const custom=connectionSettingsCount(pair);
   const settings=connectionTile('Settings','Settings',`Settings for ${pair.name}`,custom?`${custom} custom setting${custom===1?'':'s'}`:'Same as global',connectionSettingsSummary(pair),()=>openConnectionSettings(pair));
   const menu = el('details',{class:'app-menu'},el('summary',{class:'icon-button','aria-label':`More options for ${pair.name}`,'data-action':'More options',title:'More options'},icon('more')));
@@ -652,12 +661,13 @@ $('show-invitation-form').onclick=()=>{$('connect-start').hidden=true;$('invite-
 $('back-connect').onclick=()=>{$('invite-form').hidden=true;$('connect-start').hidden=false;$('connect-title').textContent='Add connection';$('show-invitation-form').focus();};
 $('close-connect').onclick=$('done-connect').onclick=$('done-connect-start').onclick=()=>$('connect-dialog').close();
 $('dismiss-notice').onclick = () => { $('notice').hidden = true; };
+$('invite-form').onchange=event=>{if(['files','webAccess'].includes(event.target.name))updateInviteAccess();};
 $('invite-form').onsubmit = action(async event => {
   event.preventDefault(); const data = new FormData(event.target), origin = new URL(String(data.get('origin')).trim()).origin;
   const appId = String(data.get('appId')).trim() || new URL(origin).hostname;
   const grants = selectedCommands($('invite-commands'));
   if(data.get('automatic')==='true' && !await confirmAutomatic({name:String(data.get('name'))}))return;
-  const result = await api('/invitations', {method:'POST',body:JSON.stringify({name:data.get('name'),appId,origin,appUser:data.get('appUser'),automatic:data.get('automatic') === 'true',files:data.get('files')==='on',actions:grants,commandPermissionsAccepted:data.get('commandConsent') === 'on'})});
+  const result = await api('/invitations', {method:'POST',body:JSON.stringify({name:data.get('name'),appId,origin,appUser:data.get('appUser'),automatic:data.get('automatic') === 'true',files:data.get('files')==='on',webAccess:data.get('webAccess')==='on',actions:grants,commandPermissionsAccepted:data.get('commandConsent') === 'on'})});
   const entry={pairingId:result.pairing.id,name:String(data.get('name')),origin,appUser:String(data.get('appUser')),invitation:result.invitation,expiresAt:new Date(result.expiresAt).getTime()};
   pendingInvitations.push(entry);invitationCopies.push(entry);saveInvitations();rememberDefault({pairingId:entry.pairingId,expiresAt:entry.expiresAt},String(data.get('defaultProgram')));showInvitation(entry);
 });
@@ -722,9 +732,13 @@ function renderCommands() {
 function selectedCommands(container) {
   return Object.fromEntries([...container.querySelectorAll('input[data-command]:checked')].map(input => [input.dataset.command, input.dataset.hash]));
 }
+function updateInviteAccess(){
+  const fields=$('invite-form').elements;
+  $('invite-access-label').textContent=accessSummary(fields.namedItem('files').checked,{webAccess:fields.namedItem('webAccess').checked},0,Object.keys(selectedCommands($('invite-commands'))).length);
+}
 function commandPicker(container, granted, consent) {
   const box = consent.querySelector('input'); box.checked = false;
-  const update = () => { const selected = Object.keys(selectedCommands(container)).length > 0; consent.hidden = !selected; box.required = selected; if (!selected) box.checked = false; if (container.id === 'invite-commands') $('invite-access-label').textContent = selected ? 'Selected commands' : 'Restricted'; };
+  const update = () => { const selected = Object.keys(selectedCommands(container)).length > 0; consent.hidden = !selected; box.required = selected; if (!selected) box.checked = false; if (container.id === 'invite-commands') updateInviteAccess(); };
   container.replaceChildren(...state.commands.map(command => {
     const input = el('input', {type:'checkbox','data-command':command.id,'data-hash':command.hash}); input.checked = granted[command.id] === command.hash; input.onchange = update;
     return el('label', {class:'check-line command-choice'}, input, el('span', {}, command.title, granted[command.id] && granted[command.id] !== command.hash ? tag('Changed') : null, el('code', {class:'command-line'}, commandLine(command))));
@@ -1058,7 +1072,7 @@ function initPairingRequest() {
   if (!/^[a-f0-9]{64}$/.test(requestId ?? '') || !window.opener) return;
   const opener = window.opener;
   let sending = false, registered = false, delivered = false;
-  const announce = () => { if (!incomingPairing) opener.postMessage({type:'wdc:pairing-ready',requestId,connectionReviewVersion:1,filePermissionsVersion:1},'*'); };
+  const announce = () => { if (!incomingPairing) opener.postMessage({type:'wdc:pairing-ready',requestId,connectionReviewVersion:1,filePermissionsVersion:1,permissionDefaultsVersion:1},'*'); };
   const timer = setInterval(announce,500); announce();
   const stop = () => {clearInterval(timer);clearInterval(poll);window.removeEventListener('message',receive);};
   const expires = setTimeout(stop,300000);
@@ -1069,13 +1083,13 @@ function initPairingRequest() {
       stop();clearTimeout(expires);history.replaceState(null,'','#apps');notify('App connected.','success');return;
     }
     if (incomingPairing || event.data.type !== 'wdc:pairing-request' || !validWebsite(event.origin)) return;
-    const {appId,name,appUser,logoURL,requestedPermissions,userLabel} = event.data;
+    const {appId,name,appUser,logoURL,requestedPermissions,permissionDefaults,userLabel} = event.data;
     if (![appId,name,appUser].every(value => typeof value === 'string' && value.trim()) || appId.length > 100 || name.length > 100 || appUser.length > 200) return;
     incomingPairing = {requestId,opener,origin:event.origin,appId,name,appUser,registered:()=>{registered=true;},cancel:()=>{delivered=true;opener.postMessage({type:'wdc:pairing-rejected',requestId},event.origin);stop();clearTimeout(expires);}};clearInterval(timer);
     const item={id:requestId,name,origin:event.origin,loading:true,expiresAt:Date.now()+300000};connectionLoads.set(requestId,item);render();
     const register=async()=>{
       item.loading=true;item.error=undefined;render();
-      try{await api('/pairing-requests',{method:'POST',body:JSON.stringify({id:requestId,origin:event.origin,appId,name,appUser,logoURL,requestedPermissions,userLabel})});registered=true;connectionLoads.delete(requestId);await refresh();}
+      try{await api('/pairing-requests',{method:'POST',body:JSON.stringify({id:requestId,origin:event.origin,appId,name,appUser,logoURL,requestedPermissions,permissionDefaults,userLabel})});registered=true;connectionLoads.delete(requestId);await refresh();}
       catch(error){if(connectionLoads.get(requestId)!==item)return;item.loading=false;item.error=error.message;item.retry=register;render();}
     };
     void register();
@@ -1109,7 +1123,7 @@ function appMark(id) {
   return mark;
 }
 function reviewDraft(info,key) {
-  if(!reviewDrafts.has(key))reviewDrafts.set(key,{automatic:false,files:info.requestedPermissions?.files===true,logoId:info.logoId??'',initialURL:info.logoURL??'',loaded:false,provider:initialConnectionProgram()});
+  if(!reviewDrafts.has(key))reviewDrafts.set(key,{automatic:false,files:(info.permissionDefaults?.files ?? info.requestedPermissions?.files)===true,webAccess:info.permissionDefaults?.webAccess===true,logoId:info.logoId??'',initialURL:info.logoURL??'',loaded:false,provider:initialConnectionProgram()});
   return reviewDrafts.get(key);
 }
 function reviewMark(info,key) {
@@ -1125,15 +1139,23 @@ function reviewMark(info,key) {
   return draft.heading;
 }
 function pendingLogo(draft) {return draft?.pending??(!draft?.edited?draft?.loadingPromise:undefined);}
-function reviewDecision(key) {const draft=reviewDrafts.get(key);return {automatic:draft?.automatic??false,files:draft?.files??false,logoId:draft?.logoId??''};}
+function reviewDecision(key) {const draft=reviewDrafts.get(key);return {automatic:draft?.automatic??false,files:draft?.files??false,webAccess:draft?.webAccess??false,logoId:draft?.logoId??''};}
 function connectionReview(info,key) {
   const draft=reviewDraft(info,key),automatic=el('input',{type:'checkbox','aria-label':`Approve requests automatically for ${info.name}`,'data-action':'Automatic approvals'});automatic.checked=draft.automatic;
   automatic.onchange=async()=>{if(automatic.checked){automatic.checked=false;automatic.checked=await confirmAutomatic(info);}draft.automatic=automatic.checked;};
   const files=el('input',{type:'checkbox','aria-label':`Allow files for ${info.name}`,'data-action':'File access'});files.checked=draft.files;files.onchange=()=>{draft.files=files.checked;};
+  const suggestion=info.permissionDefaults?.webAccess?el('small',{id:`web-access-suggestion-${++quantityID}`},`Suggested by ${info.name}`):null;
+  const webAccess=el('input',{type:'checkbox','aria-label':'Search the web and open public pages','data-action':'Web access',...(suggestion?{'aria-describedby':suggestion.id}:{})});
+  webAccess.checked=draft.webAccess;webAccess.onchange=()=>{draft.webAccess=webAccess.checked;};
   if(!draft.providerChosen)draft.provider=initialConnectionProgram();
   const hint=el('small',{id:`program-resolution-${++quantityID}`,class:'field-hint'},programResolution(draft.provider));
   const program=el('select',{'aria-label':`Default program for ${info.name}`,'aria-describedby':hint.id,'data-action':'Default program'});fillDefaultPrograms(program,draft.provider);program.onchange=()=>{draft.provider=program.value;draft.providerChosen=true;hint.textContent=programResolution(program.value);};
-  return el('div',{class:'connection-review'},el('label',{},'Default program',selectWrap(program),hint,el('small',{class:'field-hint'},'Custom programs need an access grant after connecting.')),el('label',{class:'check-line'},automatic,el('span',{},'Run requests automatically',el('small',{},'Run without asking for approval each time.'))),el('label',{class:'check-line'},files,el('span',{},'Send and receive files',el('small',{},'This app can supply images and documents for its requests and receive files those requests produce.'))),el('small',{class:'muted'},'Computer folders: No access. Command access: Off.'));
+  return el('div',{class:'connection-review'},
+    el('label',{class:'check-line'},webAccess,el('span',{},'Search the web and open public pages',suggestion)),
+    el('label',{class:'check-line'},automatic,el('span',{},'Run requests automatically',el('small',{},'Run without asking for approval each time.'))),
+    el('label',{class:'check-line'},files,el('span',{},'Send and receive files',el('small',{},'This app can supply images and documents for its requests and receive files those requests produce.'))),
+    el('label',{},'Default program',selectWrap(program),hint,el('small',{class:'field-hint'},'Custom programs need an access grant after connecting.')),
+    el('small',{class:'muted'},'Computer folders: No access. Command access: Off.'));
 }
 
 const durationUnits={seconds:1,minutes:60,hours:3600,days:86400},sizeUnits={KB:1024,MB:1048576};
@@ -1244,6 +1266,204 @@ function renderOwnerSettings(){
 }
 function renderLoginSetting(){const login=state.login;$('login-setting').hidden=!login;$('start-at-login').disabled=!login?.supported;$('start-at-login').setAttribute('aria-checked',String(!!login?.enabled));$('login-help').textContent=login?.supported?'Open the desktop app in the background when you sign in. Changes apply immediately.':login?.reason||'Start at login is unavailable in this installation.';}
 
+function switchRow(input,title,description){
+  input.classList.add('switch');input.setAttribute('role','switch');
+  return el('label',{class:'access-switch'},el('span',{class:'access-text'},el('strong',{},title),el('small',{},description)),input);
+}
+
+function integrationName(grant) {
+  return grant.label||grant.id.slice(grant.id.indexOf(':')+1).replace(/^claude\.ai /,'');
+}
+
+function sameIntegration(grant,entry) {
+  return grant.id===entry.id&&grant.hash===entry.hash&&!!grant.local===!!entry.local&&grant.projectFolder===entry.projectFolder;
+}
+
+function nativePermissionDraft(pair, folders, onChange, manageFolders) {
+  const initial=pair.nativePermissions??{},selected={...initial.integrations};
+  const savedFolders=new Map((pair.folders??[]).map(folder=>[folder.id,folder]));
+  const programs=(state.programs??[]).filter(program=>program.type==='codex'||program.type==='claude');
+  const programByID=new Map(programs.map(program=>[program.id,program]));
+  const projectChoices=new Map(Object.entries(selected).map(([id,grants])=>[id,grants.find(grant=>grant.projectFolder)?.projectFolder??'']));
+  const web=el('input',{type:'checkbox'}),network=el('input',{type:'checkbox'});
+  const shell=el('select',{'aria-label':'Run shell commands'});
+  const project=el('select',{'aria-label':'Project folder for MCP servers'});
+  const program=el('select',{'aria-label':'AI program for integrations'},
+    el('option',{value:''},'Choose an AI program'),...programs.map(item=>el('option',{value:item.id},item.name)));
+  const list=el('div',{class:'integration-list'}),status=el('small',{role:'status',tabindex:'-1',class:'field-hint integration-status'});
+  const shellHelp=el('small',{class:'field-hint'},'Internet access starts off when you choose a different folder.');
+  const shellFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(false)},'Manage shared folders');
+  const projectFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(true)},'Manage shared folders');
+  let shellID=initial.shellFolder??'',editorActive=false,loadedKey='',controller,locked=false;
+  web.checked=!!initial.webAccess;network.checked=!!initial.shellNetwork;
+
+  const networkRow=switchRow(network,'Allow internet access for shell commands','Allow tools in this folder to connect to the internet, including package registries and remote repositories.');
+  const shellChoices=()=>folders.filter(folder=>folder.id&&folder.write);
+  const shellScope=()=>shellChoices().find(folder=>folder.id===shellID)?.id??'';
+  const projectChoicesFor=()=>{
+    const codingFolder=shellScope();
+    return folders.filter(folder=>folder.id&&(!codingFolder||codingFolder===folder.id)&&(!savedFolders.get(folder.id)?.write||folder.write));
+  };
+  const projectScope=id=>projectChoicesFor().find(folder=>folder.id===projectChoices.get(id))?.id??'';
+  const currentGrants=id=>{
+    const projectID=projectScope(id);
+    return (selected[id]??[]).filter(grant=>!grant.projectFolder||grant.projectFolder===projectID);
+  };
+  const read=()=>{
+    const shellFolder=shellScope();
+    return {webAccess:web.checked,shellFolder,shellNetwork:!!shellFolder&&network.checked,
+      integrations:Object.fromEntries(Object.keys(selected).sort().map(id=>[id,currentGrants(id).sort((a,b)=>a.id.localeCompare(b.id))]).filter(([,grants])=>grants.length))};
+  };
+  const removedProjects=desired=>Object.entries(initial.integrations??{}).flatMap(([id,grants])=>grants.filter(grant=>
+    grant.projectFolder&&!desired[id]?.some(item=>item.id===grant.id&&item.projectFolder===grant.projectFolder)).map(integrationName));
+  const setOptions=(select,empty,choices,value)=>{
+    const names=choices.map(folder=>folder.name||folder.path);
+    const visible=choices.map(({id,path},index)=>[id,names.indexOf(names[index])===names.lastIndexOf(names[index])?names[index]:path]);
+    const options=JSON.stringify(visible);
+    if(select.dataset.options!==options){
+      select.dataset.options=options;
+      select.replaceChildren(el('option',{value:''},empty),...visible.map(([id,label])=>el('option',{value:id},label)));
+    }
+    if(select.value!==value)select.value=value;
+  };
+  const projectHint=el('small',{class:'field-hint'});
+  const projectFields=el('div',{class:'owner-field'},el('label',{},'Project folder for MCP servers',selectWrap(project)),projectHint,projectFoldersLink);
+  const refresh=()=>{
+    const editable=shellChoices(),effectiveShell=shellScope(),projectFolders=projectChoicesFor();
+    if(shellID&&!effectiveShell){shellID='';network.checked=false;}
+    setOptions(shell,'Off',editable,effectiveShell);
+    shell.disabled=!editable.length;
+    shellFoldersLink.hidden=!!editable.length;
+    shellHelp.textContent=editable.length?'Internet access starts off when you choose a different folder.':'Add a shared folder with edit access to run shell commands.';
+    networkRow.hidden=!effectiveShell;
+    const claude=programByID.get(program.value)?.type==='claude';
+    projectFields.hidden=!claude;
+    setOptions(project,'Account integrations only',projectFolders,projectScope(program.value));
+    project.disabled=!projectFolders.length;
+    projectFoldersLink.hidden=!!projectFolders.length;
+    projectHint.textContent=effectiveShell?'Claude uses the same folder for project MCP and shell commands.':projectFolders.length?'Choose a shared folder to include its MCP servers.':'Share a folder to review its project MCP servers.';
+    if(editorActive)void loadCatalog();
+  };
+  web.onchange=network.onchange=()=>{if(!locked)onChange();};
+  shell.onchange=()=>{
+    if(locked)return;
+    if(shellID!==shell.value)network.checked=false;
+    shellID=shell.value;onChange();
+  };
+  program.onchange=()=>{if(!locked)refresh();};
+  project.onchange=()=>{if(!locked){projectChoices.set(program.value,project.value);onChange();}};
+
+  const editControl=(tagName,key,attrs,...children)=>el(tagName,{'data-integration-key':key,...attrs},...children);
+  const grantFor=entry=>{
+    const label=Array.from(entry.name.replace(/\p{Cc}/gu,'').trim()).slice(0,240).join('');
+    return {id:entry.id,hash:entry.hash,...(entry.local?{local:true}:{}),...(entry.projectFolder?{projectFolder:entry.projectFolder}:{}),...(label?{label}:{})};
+  };
+  const launchEntry=(entry,projectSelected)=>projectSelected&&entry.projectLaunchHash?{...entry,hash:entry.projectLaunchHash}:entry;
+  const draw=(id,items,verified)=>{
+    const active=document.activeElement?.dataset.integrationKey;
+    const grants=currentGrants(id);
+    const hasProject=grants.some(grant=>grant.projectFolder);
+    const effective=items.map(entry=>launchEntry(entry,hasProject));
+    const stale=grants.filter(grant=>!effective.some(entry=>sameIntegration(grant,entry)));
+    const staleIDs=new Set(stale.map(grant=>grant.id));
+    const available=effective.filter(entry=>!staleIDs.has(entry.id));
+    const set=(next,fallback)=>{
+      if(locked)return;
+      const focused=document.activeElement?.dataset.integrationKey;
+      const projectID=projectScope(id);
+      const other=(selected[id]??[]).filter(grant=>grant.projectFolder&&grant.projectFolder!==projectID);
+      selected[id]=[...other,...next];
+      draw(id,items,verified);
+      if(focused&&!list.querySelector('[data-integration-key]:focus'))fallback?.();
+      onChange();
+    };
+    const pick=entry=>set([...grants.filter(grant=>grant.id!==entry.id),grants.find(grant=>sameIntegration(grant,entry))??grantFor(entry)]);
+    const controls=[];
+    if(available.length){
+      controls.push(editControl('button','all',{type:'button',class:'button secondary',onclick:()=>{
+        const projectSelected=[...stale,...available].some(entry=>entry.projectFolder);
+        set([...stale,...items.filter(entry=>!staleIDs.has(entry.id)).map(entry=>
+          grants.find(grant=>grant.id===entry.id)??grantFor(launchEntry(entry,projectSelected)))]);
+      }},'Select all listed'));
+      controls.push(editControl('button','clear',{type:'button',class:'button secondary',onclick:()=>set(stale)},'Clear listed selections'));
+    }
+    if(!verified)controls.push(editControl('button','retry',{type:'button',class:'button secondary',onclick:()=>{if(!locked)void loadCatalog(true);}},'Retry check'));
+    const rows=available.map(entry=>{
+      const input=editControl('input',entry.id,{type:'checkbox','aria-label':entry.name});
+      input.checked=grants.some(grant=>sameIntegration(grant,entry));
+      input.onchange=()=>{if(input.checked)pick(entry);else set(grants.filter(grant=>grant.id!==entry.id));};
+      const scope=entry.scope==='local'?'Project-local MCP server':entry.scope==='project'?'Project MCP server':entry.kind==='connector'?'Connected account':entry.kind==='plugin'?'Plugin':'MCP server';
+      return el('label',{class:'check-line integration-choice'},input,el('span',{},entry.name,
+        el('small',{},scope+(entry.local?' · Runs a local program with your account access':''))));
+    });
+    const staleRows=stale.map(grant=>{
+      const updated=effective.find(entry=>entry.id===grant.id),name=updated?.name||integrationName(grant);
+      const catalogEntry=items.find(entry=>entry.id===grant.id);
+      const moved=updated&&updated.hash!==grant.hash&&catalogEntry?.projectLaunchHash&&[catalogEntry.hash,catalogEntry.projectLaunchHash].includes(grant.hash);
+      const remove=editControl('button',grant.id+':remove',{type:'button',class:'button secondary', 'aria-label':`Remove ${name}`,
+        onclick:()=>set(grants.filter(item=>item.id!==grant.id),()=>(list.querySelector('button,input')??program).focus({preventScroll:true}))},'Remove');
+      const review=updated?editControl('button',grant.id+':review',{type:'button',class:'button secondary','aria-label':`Use current version of ${name}`,
+        onclick:()=>set([...grants.filter(item=>item.id!==grant.id),grantFor(updated)],()=>[...list.querySelectorAll('[data-integration-key]')].find(control=>control.dataset.integrationKey===grant.id)?.focus({preventScroll:true}))},'Use current version'):null;
+      return el('div',{class:'integration-stale'},el('div',{},el('strong',{},name),el('small',{},moved?'Review for the selected working folder':updated?'Changed since approval':verified?'Unavailable':'Couldn’t verify availability')),
+        el('div',{class:'actions'},review,remove));
+    });
+    list.replaceChildren(...staleRows,...(controls.length?[el('div',{class:'actions integration-actions'},...controls)]:[]),...rows);
+    if(active)[...list.querySelectorAll('[data-integration-key]')].find(control=>control.dataset.integrationKey===active)?.focus({preventScroll:true});
+  };
+  async function loadCatalog(force=false){
+    const id=program.value,folderID=projectScope(id);
+    if(!id){
+      controller?.abort();loadedKey='';status.textContent='';list.replaceChildren();return;
+    }
+    const saved=savedFolders.has(folderID),key=JSON.stringify([id,folderID,saved]);
+    if(!force&&key===loadedKey)return;
+    loadedKey=key;controller?.abort();
+    const request=new AbortController();controller=request;
+    const query=new URLSearchParams({program:id,folder:saved?folderID:''});
+    const retryFocused=force&&document.activeElement?.dataset.integrationKey==='retry';
+    list.replaceChildren();
+    status.textContent='Checking installed integrations…';
+    if(retryFocused)status.focus({preventScroll:true});
+    try{
+      const {integrations}=await api(`/pairings/${pair.id}/native-integrations?${query}`,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])});
+      if(request.signal.aborted)return;
+      status.textContent=folderID&&!saved?'Save this folder to review its project MCP servers.':integrations.length?'Choose the integrations this app can use.':'No configured integrations were found.';
+      draw(id,integrations,true);
+    }catch(error){
+      if(request.signal.aborted)return;
+      status.textContent=error?.message||'Could not check this program.';
+      draw(id,[],false);
+    }finally{
+      if(retryFocused&&!request.signal.aborted&&!locked&&document.activeElement===status){
+        (list.querySelector('[data-integration-key="retry"]')??list.querySelector('button,input')??program).focus({preventScroll:true});
+      }
+    }
+  }
+  const overview=el('fieldset',{class:'native-overview'},
+    switchRow(web,'Search the web and open public pages','Send search terms and public page addresses to the approved AI program.'),
+    el('div',{class:'owner-field native-shell-field'},el('label',{},'Run shell commands',selectWrap(shell)),shellHelp,shellFoldersLink),
+    networkRow);
+  const editor=el('fieldset',{class:'integration-controls'},
+    el('label',{},'AI program',selectWrap(program)),projectFields,status,list);
+  const lock=value=>{locked=value;overview.disabled=value;editor.disabled=value;};
+  const open=()=>{
+    editorActive=true;
+    if(!program.value){
+      program.value=programs.find(item=>currentGrants(item.id).length)?.id??
+        programs.find(item=>item.id===connectionRoute(pair).provider)?.id??(programs.length===1?programs[0].id:'');
+    }
+    refresh();
+  };
+  const leave=()=>{editorActive=false;controller?.abort();loadedKey='';};
+  refresh();
+  return {overview,editor,read,refresh,lock,open,leave,removedProjects,focus:()=>program.focus({preventScroll:true})};
+}
+
+function nativePermissionsKey(permissions={}) {
+  return JSON.stringify({webAccess:!!permissions.webAccess,shellFolder:permissions.shellFolder??'',shellNetwork:!!permissions.shellNetwork,
+    integrations:Object.fromEntries(Object.entries(permissions.integrations??{}).filter(([,grants])=>grants.length).sort(([a],[b])=>a.localeCompare(b)).map(([id,grants])=>[id,[...grants].sort((a,b)=>a.id.localeCompare(b.id))]))});
+}
+
 function openConnectionSettings(pair){openAppPermissions(pair,'settings');}
 // Access (what the app may do) and Settings (limits and history for this
 // connection) are separate dialogs that share one revisioned save.
@@ -1253,22 +1473,24 @@ function openAppPermissions(pair,initialView='overview') {
   const dialog=makeDialog('permissions-dialog',`${title} · ${pair.name}`),automatic=el('input',{type:'checkbox'}),files=el('input',{type:'checkbox'});
   dialog.dataset.key=pair.id;dialog.dataset.mode=settingsMode?'settings':'access';
   dialog.querySelector('[aria-label="Close"]').dataset.returnAction=title;
-  let changed=()=>{};
-  const history=historyControl(pair,()=>{submission=undefined;changed();}),requestHistory=history.select,originalHistory=pair.requestHistory||'global',originalHistorySeconds=pair.historySeconds||0;
-  const overrides=connectionOverrideControls(pair,()=>{submission=undefined;changed();}),originalOverrides=JSON.stringify(pair.overrides??{});
+  let changed=()=>{},saving=false,confirming=false,suspended=false,saveState='draft',submission;
+  const editDraft=()=>{if(!saving&&saveState==='draft'){submission=undefined;changed();}};
+  const history=historyControl(pair,editDraft),requestHistory=history.select,originalHistory=pair.requestHistory||'global',originalHistorySeconds=pair.historySeconds||0;
+  const overrides=connectionOverrideControls(pair,editDraft),originalOverrides=JSON.stringify(pair.overrides??{});
   const folders=(pair.folders??[]).map(folder=>({...folder}));
   const folderNavigation={path:''};
   const folderKey=()=>JSON.stringify(folders.map(({id,path,write,automatic})=>({id,path,write:!!write,automatic:!!automatic})));
+  const native=nativePermissionDraft(pair,folders,editDraft,fromIntegrations=>showFolders(fromIntegrations));
+  const originalNative=nativePermissionsKey(pair.nativePermissions);
   const originalAutomatic=!!pair.automatic,originalFiles=!!pair.files,originalFolders=folderKey();
   automatic.checked=originalAutomatic;files.checked=originalFiles;
-  let saving=false,confirming=false,suspended=false,saveState='draft',submission;
   const expectedRevision=pair.permissionsRevision??0;
-  const dirty=()=>JSON.stringify(overrides.read())!==originalOverrides||requestHistory.value!==originalHistory||(requestHistory.value==='for'&&history.quantity.read()!==originalHistorySeconds)||automatic.checked!==originalAutomatic||files.checked!==originalFiles||folderKey()!==originalFolders;
+  const dirty=(draftNative=native.read())=>JSON.stringify(overrides.read())!==originalOverrides||requestHistory.value!==originalHistory||(requestHistory.value==='for'&&history.quantity.read()!==originalHistorySeconds)||automatic.checked!==originalAutomatic||files.checked!==originalFiles||folderKey()!==originalFolders||nativePermissionsKey(draftNative)!==originalNative;
   const heading=dialog.querySelector('.dialog-heading'),back=el('button',{type:'button',class:'icon-button permission-back',hidden:'','aria-label':'Back to Access'},icon('arrow-left'));
   heading.prepend(back);
-  const setView=(title,view,goBack)=>{
+  const setView=(title,view,goBack,backLabel=view==='choose'?'Back to Folder access':'Back to Access')=>{
     dialog.dataset.view=view;dialog.setAttribute('aria-label',`${title} · ${pair.name}`);heading.querySelector('h2').textContent=`${title} · ${pair.name}`;
-    back.hidden=!goBack;back.setAttribute('aria-label',view==='choose'?'Back to Folder access':'Back to Access');back.onclick=()=>goBack?.();dialog.permissionBack=goBack;
+    back.hidden=!goBack;back.setAttribute('aria-label',backLabel);back.onclick=()=>goBack?.();dialog.permissionBack=goBack;
   };
   dialog.permissionView=setView;
   dialog.requestDismiss=async()=>{
@@ -1301,6 +1523,7 @@ function openAppPermissions(pair,initialView='overview') {
   const closeDraft=()=>{window.removeEventListener('beforeunload',beforeUnload);dialog.close();};
   window.addEventListener('beforeunload',beforeUnload);
   dialog.addEventListener('close',()=>{
+    native.leave();
     if(suspended)return;
     window.removeEventListener('beforeunload',beforeUnload);
     if(dialog===$('permissions-dialog'))void restoreRoutingAfterAccess();
@@ -1309,10 +1532,10 @@ function openAppPermissions(pair,initialView='overview') {
   const unsaved=el('span',{class:'folder-unsaved',role:'status',hidden:''},'Unsaved changes');
   const folderSummary=el('small');
   const readSaved=()=>api(`/pairings/${pair.id}`,{signal:AbortSignal.timeout(5000)}).then(current=>({...current,reportedName:current.name,name:current.displayName||current.name}));
-  const matchesDraft=current=>{
-    const actual=current.folders??[],wanted=submission.desired.folders;
-    return JSON.stringify(current.overrides??{})===JSON.stringify(submission.desired.overrides)&&(current.historySeconds||0)===submission.desired.historySeconds&&(current.requestHistory||'global')===submission.desired.requestHistory&&!!current.automatic===submission.desired.automatic&&!!current.files===submission.desired.files&&
-      current.paused===pair.paused&&current.revoked===pair.revoked&&actual.length===wanted.length&&
+  const matchesDraft=(current,desired)=>{
+    const actual=current.folders??[],wanted=desired.folders;
+    return JSON.stringify(current.overrides??{})===JSON.stringify(desired.overrides)&&(current.historySeconds||0)===desired.historySeconds&&(current.requestHistory||'global')===desired.requestHistory&&!!current.automatic===desired.automatic&&!!current.files===desired.files&&
+      nativePermissionsKey(current.nativePermissions)===nativePermissionsKey(desired.nativePermissions)&&current.paused===pair.paused&&current.revoked===pair.revoked&&actual.length===wanted.length&&
       wanted.every((folder,index)=>actual[index].path===folder.path&&(!folder.id||actual[index].id===folder.id)&&!!actual[index].write===!!folder.write&&!!actual[index].automatic===!!folder.automatic);
   };
   const saved=async()=>{
@@ -1320,11 +1543,11 @@ function openAppPermissions(pair,initialView='overview') {
     try{await refresh(true);}catch{notify(`${title} saved. Refresh WDC to update the connection card.`,'info');}
     if(!document.querySelector('dialog[open]'))keyedControl(pair.id,title)?.focus({preventScroll:true});
   };
-  const reconcile=async()=>{
+  const reconcile=async(attempt=submission)=>{
     try {
       const current=await readSaved();
       if(!dialog.open)return;
-      if(current.permissionSaveId===submission.payload.permissionSaveId&&matchesDraft(current)){await saved();return;}
+      if(current.permissionSaveId===attempt.payload.permissionSaveId&&matchesDraft(current,attempt.desired)){await saved();return;}
       saveState=(current.permissionsRevision??0)!==expectedRevision?'conflict':'unknown';
     }catch{saveState='unknown';}
   };
@@ -1333,7 +1556,7 @@ function openAppPermissions(pair,initialView='overview') {
   const perform=async(task,control)=>{
     if(saving)return;
     clearErrors();
-    saving=true;dialog.setAttribute('aria-busy','true');
+    saving=true;dialog.setAttribute('aria-busy','true');native.lock(true);
     const disabled=new Map([...dialog.querySelectorAll('button,input,select')].map(control=>[control,control.disabled]));
     for(const input of disabled.keys())input.disabled=true;
     const spinner=icon('loader','spinner');control.prepend(spinner);
@@ -1350,37 +1573,51 @@ function openAppPermissions(pair,initialView='overview') {
       if(requestHistory.value!==originalHistory||requestHistory.value==='for'&&history.quantity.read()!==originalHistorySeconds){changes.requestHistory=requestHistory.value;changes.historySeconds=requestHistory.value==='for'?history.quantity.read():0;if(historyNeedsConfirmation(pair,requestHistory.value,history.quantity.read()))changes.confirmDiscard=true;}
       if(automatic.checked!==originalAutomatic)changes.automatic=automatic.checked;
       if(files.checked!==originalFiles)changes.files=files.checked;
+      const nativePermissions=native.read();
+      if(nativePermissionsKey(nativePermissions)!==originalNative)changes.nativePermissions=nativePermissions;
       if(folderKey()!==originalFolders)changes.folders=folders.map(folder=>({...folder}));
-      submission={payload:changes,desired:{overrides:overrides.read(),historySeconds:requestHistory.value==='for'?history.quantity.read():0,requestHistory:requestHistory.value,automatic:automatic.checked,files:files.checked,folders:folders.map(folder=>({...folder}))}};
+      submission={payload:changes,desired:{overrides:overrides.read(),historySeconds:requestHistory.value==='for'?history.quantity.read():0,requestHistory:requestHistory.value,automatic:automatic.checked,files:files.checked,nativePermissions,folders:folders.map(folder=>({...folder}))}};
     }
+    const attempt=submission;
     return perform(async()=>{
-      if(submission.payload.confirmDiscard&&!submission.confirmed){if(!await confirmHistoryOff(pair.name,connectionHistoryPolicy(pair,requestHistory.value,history.quantity.read()))){submission=undefined;return;}submission.confirmed=true;}
+      const local=Object.entries(attempt.payload.nativePermissions?.integrations??{}).flatMap(([program,grants])=>
+        grants.filter(grant=>grant.local&&!(pair.nativePermissions?.integrations?.[program]??[]).some(item=>sameIntegration(item,grant))));
+      if(local.length&&!attempt.payload.nativeLocalProgramsAccepted){
+        if(!await confirmAction('Allow local integrations?', `${local.map(integrationName).join(', ')} can run programs with your account’s file and network access.`, 'Allow local integrations')){submission=undefined;return;}
+        attempt.payload.nativeLocalProgramsAccepted=true;
+      }
+      if(attempt.payload.confirmDiscard&&!attempt.confirmed){if(!await confirmHistoryOff(pair.name,connectionHistoryPolicy(pair,requestHistory.value,history.quantity.read()))){submission=undefined;return;}attempt.confirmed=true;}
       try{
-        const result=await api(`/pairings/${pair.id}`,{method:'PATCH',body:JSON.stringify(submission.payload),signal:AbortSignal.timeout(10000)});
+        const result=await api(`/pairings/${pair.id}`,{method:'PATCH',body:JSON.stringify(attempt.payload),signal:AbortSignal.timeout(10000)});
         if(!dialog.open)return;
-        if(result.permissionSaveId===submission.payload.permissionSaveId&&matchesDraft(result))await saved();else saveState='conflict';
+        if(result.permissionSaveId===attempt.payload.permissionSaveId&&matchesDraft(result,attempt.desired))await saved();else saveState='conflict';
       }catch(error){
         if(['permissions_changed','permission_save_conflict'].includes(error.code)){saveState='conflict';return;}
         if(error.code&&error.status>=400&&error.status<500&&error.status!==408){submission=undefined;saveState='draft';throw error;}
-        saveState='unknown';await reconcile();
+        saveState='unknown';await reconcile(attempt);
       }
     },save);
   };
   const recoveryText=el('p');
   const check=el('button',{type:'button',class:'button secondary'},`Check saved ${noun}`);
-  check.onclick=()=>void perform(reconcile,check);
+  check.onclick=()=>void perform(()=>reconcile(),check);
   const reload=el('button',{type:'button',class:'button secondary'},`Reload saved ${noun}`);
   reload.onclick=()=>void perform(async()=>{
     if(!await confirmAction(`Reload saved ${noun}?`,'This will replace your draft with the currently saved settings.',`Reload ${noun}`,false,'Keep draft'))return;
     const current=await readSaved();if(!dialog.open)return;
-    closeDraft();openAppPermissions(current,settingsMode?'settings':'overview');
+    const view=dialog.dataset.view==='integrations'?'integrations':settingsMode?'settings':'overview';
+    closeDraft();openAppPermissions(current,view);
   },reload);
   const recovery=el('div',{class:'permission-recovery',role:'alert',hidden:''},recoveryText,el('div',{class:'actions'},check,reload));
   save.dataset.returnAction=title;
   const cancel=button('Cancel',()=>dialog.requestDismiss());cancel.dataset.returnAction=title;
-  const footer=el('div',{class:'permission-footer'},recovery,el('div',{class:'dialog-actions'},unsaved,cancel,save));
+  const impact=el('p',{class:'permission-impact',role:'status',hidden:''});
+  const footer=el('div',{class:'permission-footer'},impact,recovery,el('div',{class:'dialog-actions'},unsaved,cancel,save));
   changed=()=>{
-    save.disabled=saving||!history.valid()||!overrides.valid()||!dirty()||saveState==='conflict';unsaved.hidden=!dirty();warning.hidden=!originalFiles||files.checked;
+    native.refresh();
+    native.lock(saving||saveState!=='draft');
+    const draftNative=native.read(),hasChanges=dirty(draftNative);
+    save.disabled=saving||!history.valid()||!overrides.valid()||!hasChanges||saveState==='conflict';unsaved.hidden=!hasChanges;warning.hidden=!originalFiles||files.checked;
     const label=saveState==='unknown'?'Retry save':'Save changes';save.textContent=label;save.setAttribute('aria-label',label);
     unsaved.textContent=saveState==='unknown'?'Save not confirmed':saveState==='conflict'?'Saved settings changed':'Unsaved changes';
     recovery.hidden=saveState==='draft';check.hidden=saveState!=='unknown';reload.hidden=saveState!=='conflict';
@@ -1389,25 +1626,41 @@ function openAppPermissions(pair,initialView='overview') {
     for(const row of dialog.querySelectorAll('.connection-setting'))row.refresh?.();
     for(const input of dialog.querySelectorAll('[data-permission-edit]'))input.disabled=saving||saveState!=='draft'||input.dataset.permissionEdit==='add-folder'&&folders.length>=16;
     folderSummary.textContent=folders.length?`${folders.length} folder${folders.length===1?'':'s'}`:'None';
+    const integrationCount=Object.values(draftNative.integrations).flat().length;
+    integrationSummary.textContent=integrationCount?`${integrationCount} allowed`:'None';
+    const removed=native.removedProjects(draftNative.integrations);
+    const notice=[removed.length?`Saving removes project access for ${removed.join(', ')}.`:'',
+      nativePermissionsKey(draftNative)!==originalNative?'Saving stops active requests and ends sessions that use this app’s AI tools.':''].filter(Boolean).join(' ');
+    impact.hidden=!notice;
+    if(impact.textContent!==notice)impact.textContent=notice;
   };
   automatic.dataset.permissionEdit=files.dataset.permissionEdit='';
 
   files.onchange=changed;
   automatic.onchange=async()=>{if(automatic.checked){automatic.checked=false;automatic.checked=await confirmAutomatic(pair);}changed();};
   const clearView=()=>{clearErrors();for(const panel of dialog.querySelectorAll(':scope > .dialog-body, :scope > .dialog-actions, :scope > .permission-footer'))panel.remove();};
-  const showOverview=()=>{
-    clearView();setView(title,'overview');dialog.append(overview,footer);changed();(settingsMode?requestHistory:folderAccess).focus({preventScroll:true});
+  const showOverview=(target=settingsMode?requestHistory:folderAccess)=>{
+    native.leave();clearView();setView(title,'overview');dialog.append(overview,footer);changed();target.focus({preventScroll:true});
   };
-  const showFolders=()=>{
-    renderFolderAccess(dialog,pair,folders,footer,changed,showOverview,clearView,folderNavigation);
+  const showIntegrations=()=>{
+    clearView();setView('Integrations','integrations',()=>showOverview(integrationAccess));
+    dialog.append(el('div',{class:'dialog-body permission-editor'},native.editor),footer);
+    native.open();changed();native.focus();
+  };
+  const showFolders=(fromIntegrations=false)=>{
+    native.leave();
+    renderFolderAccess(dialog,pair,folders,footer,changed,fromIntegrations?showIntegrations:showOverview,clearView,folderNavigation,
+      fromIntegrations?'Back to Integrations':'Back to Access');
     back.focus({preventScroll:true});
   };
   // Access rows: switches for on/off choices, chevron rows for editors, each
   // showing its current value on the right.
   const navRow=(title,description,value,onclick,attrs={})=>el('button',{type:'button',class:'access-nav',onclick,...attrs},el('span',{class:'access-text'},el('strong',{},title),el('small',{},description)),value,icon('chevron','chevron'));
   folderSummary.className='access-value';
-  const folderAccess=navRow('Folder access','Folders on this computer the app can read or edit.',folderSummary,showFolders,{'aria-label':'Folder access'});
-  const switchRow=(input,title,description)=>{input.classList.add('switch');input.setAttribute('role','switch');return el('label',{class:'access-switch'},el('span',{class:'access-text'},el('strong',{},title),el('small',{},description)),input);};
+  const integrationSummary=el('small',{class:'access-value',id:'integration-access-summary'});
+  const folderAccess=navRow('Folder access','Folders on this computer the app can read or edit.',folderSummary,()=>showFolders(),{'aria-label':'Folder access'});
+  const integrationAccess=navRow('MCP servers and connectors','Choose which integrations this app can use.',integrationSummary,showIntegrations,
+    {'aria-label':'MCP servers and connectors','aria-describedby':integrationSummary.id});
   const useGlobal=el('button',{type:'button',class:'button secondary compact','data-permission-edit':'',onclick:()=>{history.reset();overrides.reset();}},'Reset all to global');
   // One row per setting: what it is on the left, its control on the right,
   // and a Custom tag whenever the value differs from the global default.
@@ -1429,7 +1682,7 @@ function openAppPermissions(pair,initialView='overview') {
       settingsList)
     :el('div',{class:'dialog-body app-permissions-body'},el('div',{class:'access-list'},
       switchRow(automatic,'Run requests automatically','Skip asking each time. Requests still stay within this app’s access.'),
-      switchRow(files,'Send and receive files','Share images and documents with the AI and get back files it creates. No folder access.'),warning,folderAccess));
+      switchRow(files,'Send and receive files','Share images and documents with the AI and get back files it creates. No folder access.'),warning,folderAccess,native.overview,integrationAccess));
   const openAccessEditor=(editor,id)=>{
     suspended=true;dialog.close();
     const child=$(id),returnButton=el('button',{type:'button',class:'icon-button permission-back','aria-label':'Back to Access',onclick:()=>child.close()},icon('arrow-left'));
@@ -1452,7 +1705,7 @@ function openAppPermissions(pair,initialView='overview') {
   const accessList=overview.querySelector('.access-list');
   if(!settingsMode && (state.commands.length || Object.keys(pair.actions??{}).length))accessList.append(accessRow('Command access','Commands on this computer the app may run.',allowedLabel(state.commands.filter(command=>pair.actions?.[command.id]===command.hash).length),openCommandAccess,'command-access-dialog'));
   if(!settingsMode && (state.programs?.some(program=>program.type==='custom') || Object.keys(pair.programGrants??{}).length))accessList.append(accessRow('Custom AI program access','Custom programs that may run with your account permissions.',allowedLabel(Object.keys(pair.programGrants??{}).length),openProgramAccess,'program-access-dialog'));
-  if(initialView==='folders')showFolders();else showOverview();
+  if(initialView==='folders')showFolders();else if(initialView==='integrations')showIntegrations();else showOverview();
   dialog.showModal();
 }
 
@@ -1639,9 +1892,9 @@ function openConnectionDetails(pair) {
 }
 function grantSelect(value,choices){const select=el('select');for(const [key,title]of choices){const option=el('option',{value:key},title);select.append(option);}select.value=value;return {select,node:selectWrap(select)};}
 function openPermissions(pair){openAppPermissions(pair,'folders');}
-function renderFolderAccess(dialog,pair,folders,footer,changed,back,clearView,navigation){
+function renderFolderAccess(dialog,pair,folders,footer,changed,back,clearView,navigation,backLabel){
   const paintFolders=(focusPath)=>{
-    clearView();dialog.permissionView('Folder access','access',back);
+    clearView();dialog.permissionView('Folder access','access',back,backLabel);
     const body=el('div',{class:'dialog-body permission-editor'}),folderList=el('div',{class:'folder-grants'});
     for(const [index,folder]of folders.entries()){
       const access=grantSelect(folder.write?'write':'read',[['read','Read only'],['write','Read and edit']]);access.select.setAttribute('aria-label',`${folder.name} access`);
@@ -1654,7 +1907,7 @@ function renderFolderAccess(dialog,pair,folders,footer,changed,back,clearView,na
       remove.dataset.permissionEdit='';
       folderList.append(el('article',{class:'folder-grant','data-path':folder.path},el('div',{class:'folder-grant-heading'},icon('folder'),el('div',{},el('strong',{},folder.name),el('small',{},folder.path)),remove),el('label',{class:'folder-access-choice'},'Access',access.node),policy));
     }
-    const add=el('button',{type:'button',class:'button secondary','data-add-folder':'',onclick:()=>chooseFolder(dialog,folders,(folder,parent)=>{folders.push({...folder,write:false,automatic:false});navigation.path=parent;paintFolders(folder.path);},path=>{navigation.path=path??navigation.path;paintFolders();dialog.querySelector('[data-add-folder]').focus();},navigation.path)},icon('plus'),'Add folder');add.disabled=folders.length>=16;
+    const add=el('button',{type:'button',class:'button secondary','data-add-folder':'',onclick:()=>chooseFolder(dialog,folders,(folder,parent)=>{folders.push({...folder,id:crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-',''),write:false,automatic:false});navigation.path=parent;paintFolders(folder.path);},path=>{navigation.path=path??navigation.path;paintFolders();dialog.querySelector('[data-add-folder]').focus();},navigation.path)},icon('plus'),'Add folder');add.disabled=folders.length>=16;
     add.dataset.permissionEdit='add-folder';
     if(!folders.length)folderList.append(el('div',{class:'folder-access-empty'},icon('folder'),el('h3',{},'No folders shared'),el('p',{},'Added folders start with read-only access.')));
     body.append(el('p',{class:'permission-draft-hint'},'Changes here are saved with the rest of this app’s permissions.'),folderList,add);dialog.append(body,footer);changed();
