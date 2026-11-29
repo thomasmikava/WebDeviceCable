@@ -31,6 +31,11 @@ try{
  const webPermission=process.argv.includes('--permissions')||process.argv.includes('--web-access');
  const shellPermission=process.argv.includes('--permissions')||process.argv.includes('--shell-access');
  const pairingPath = `/pairings/${paired.pairing.id}`;
+ if (process.argv.includes('--permissions')) {
+  const {integrations} = await api(`${pairingPath}/native-integrations?program=${provider}`, undefined, 'GET');
+  assert.ok(Array.isArray(integrations));
+  console.log('Native integration discovery passed:',provider);
+ }
  if (webPermission) {
   await api(pairingPath, {nativePermissions: {webAccess: true}}, 'PATCH');
   const web = client.session({group: 'chat', mode: 'app-tools'});

@@ -238,6 +238,9 @@ func (a *App) discoverNativeIntegrations(ctx context.Context, program AIProgram,
 	switch program.Type {
 	case "codex":
 		config := codexConfig(dir, false)
+		if err := os.WriteFile(filepath.Join(dir, "instructions.txt"), []byte("Use supplied inputs only.\n"), 0600); err != nil {
+			return nil, err
+		}
 		config["features"].(map[string]any)["apps"] = true
 		// Run a metadata-only process. No thread, prompt, or MCP connection is created.
 		delete(config, "apps")
