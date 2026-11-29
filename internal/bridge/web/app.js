@@ -1245,8 +1245,13 @@ function renderOwnerSettings(){
 }
 function renderLoginSetting(){const login=state.login;$('login-setting').hidden=!login;$('start-at-login').disabled=!login?.supported;$('start-at-login').setAttribute('aria-checked',String(!!login?.enabled));$('login-help').textContent=login?.supported?'Open the desktop app in the background when you sign in. Changes apply immediately.':login?.reason||'Start at login is unavailable in this installation.';}
 
+function switchRow(input,title,description){
+  input.classList.add('switch');input.setAttribute('role','switch');
+  return el('label',{class:'access-switch'},el('span',{class:'access-text'},el('strong',{},title),el('small',{},description)),input);
+}
+
 function nativePermissionDraft(pair, folders, onChange) {
-  const initial=pair.nativePermissions??{},selected=structuredClone(initial.integrations??{});
+  const initial=pair.nativePermissions??{},selected={...initial.integrations};
   const web=el('input',{type:'checkbox','data-permission-edit':''}),network=el('input',{type:'checkbox','data-permission-edit':''});
   const folder=el('select',{'aria-label':'Run shell commands','data-permission-edit':''});
   const programs=(state.programs??[]).filter(program=>program.type==='codex'||program.type==='claude');
@@ -1505,7 +1510,6 @@ function openAppPermissions(pair,initialView='overview') {
   const navRow=(title,description,value,onclick,attrs={})=>el('button',{type:'button',class:'access-nav',onclick,...attrs},el('span',{class:'access-text'},el('strong',{},title),el('small',{},description)),value,icon('chevron','chevron'));
   folderSummary.className='access-value';
   const folderAccess=navRow('Folder access','Folders on this computer the app can read or edit.',folderSummary,showFolders,{'aria-label':'Folder access'});
-  const switchRow=(input,title,description)=>{input.classList.add('switch');input.setAttribute('role','switch');return el('label',{class:'access-switch'},el('span',{class:'access-text'},el('strong',{},title),el('small',{},description)),input);};
   const useGlobal=el('button',{type:'button',class:'button secondary compact','data-permission-edit':'',onclick:()=>{history.reset();overrides.reset();}},'Reset all to global');
   // One row per setting: what it is on the left, its control on the right,
   // and a Custom tag whenever the value differs from the global default.

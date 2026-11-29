@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 const source=(await readFile(new URL('../internal/bridge/web/app.js',import.meta.url),'utf8')).replace(/^import .*;\n/,'').replace(/^void boot\(\);$/m,'');
 class Element {
-  constructor(tag='div'){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.attrs={};this.value='';this.hidden=false;this.classList={toggle(){}};this.elements=new Proxy({namedItem:()=>new Element()}, {get:(target,key)=>target[key]??new Element()});}
+  constructor(tag='div'){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.attrs={};this.value='';this.hidden=false;this.classList={add(){},toggle(){}};this.elements=new Proxy({namedItem:()=>new Element()}, {get:(target,key)=>target[key]??new Element()});}
   setAttribute(key,value){this.attrs[key]=String(value);if(key==='value')this.value=String(value);}
   getAttribute(key){return this.attrs[key];}
   append(...nodes){this.children.push(...nodes);for(const node of nodes)if(node instanceof Element)node.parentElement=this;}
@@ -128,6 +128,15 @@ test('an app requesting automatic approvals starts off and needs the owner choic
   assert.equal(p.run('reviewDecision("request").automatic'),false);
   p.run('automatic.checked=true;');await p.run('automatic.onchange()');assert.equal(p.run('reviewDecision("request").automatic'),false);
   p.run('confirmAutomatic=async()=>true;automatic.checked=true;');await p.run('automatic.onchange()');assert.equal(p.run('reviewDecision("request").automatic'),true);
+});
+
+test('a suggested web access default can be cleared and stays off when the review refreshes',()=>{
+  const p=panel();p.run('const info={name:"Writer",permissionDefaults:{webAccess:true}};let review=connectionReview(info,"request");');
+  assert.equal(p.run('reviewDecision("request").webAccess'),true);
+  p.run('const web=review.children[3].children[0];web.checked=false;web.onchange();review=connectionReview(info,"request");');
+  assert.equal(p.run('review.children[3].children[0].checked'),false);
+  assert.equal(p.run('reviewDecision("request").webAccess'),false);
+  assert.equal(p.run('connectionReview({name:"Other app"},"other");reviewDecision("other").webAccess'),false);
 });
 
 test('history choices resolve both overrides and show the current global value',()=>{
