@@ -511,9 +511,7 @@ func permissionSummary(p *Pairing) map[string]any {
 // removed, downgraded, or replaced under the same grant ID.
 func (a *App) replaceFolderGrants(s *State, p *Pairing, folders []FolderGrant) {
 	revoked := func(id string) bool {
-		previous, hadFolder := nativeFolder(p.Folders, id)
-		current, hasFolder := nativeFolder(folders, id)
-		return !hadFolder || !hasFolder || !sameNativeFolder(previous, current) || previous.Write && !current.Write
+		return nativeFolderRevoked(p.Folders, folders, id)
 	}
 	changed := p.NativePermissions.revokeProjectIntegrations(revoked)
 	if id := p.NativePermissions.ShellFolder; id != "" && revoked(id) {

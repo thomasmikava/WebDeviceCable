@@ -234,6 +234,38 @@ func TestBothFolderAPIsRevokeNativeShellAndProjectIntegrations(t *testing.T) {
 	}
 }
 
+func TestCombinedPermissionSaveRejectsRevokedNativeFolders(t *testing.T) {
+	for _, change := range []string{"downgrade", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			f, _, pair, _ := groupedNativeFixture(t)
+			path := "/api/pairings/" + pair
+			object(t, f.req("PATCH", path, f.origin, "", "", map[string]any{"folders": []FolderGrant{{Path: t.TempDir(), Write: true}}}, true), 200)
+			original := f.a.state.Pairings[pair].Folders[0]
+			policy := NativePermissions{WebAccess: true, Integrations: map[string][]IntegrationGrant{"claude": {{ID: "mcp:project", Hash: secret(), ProjectFolder: original.ID}}}}
+			updated := original
+			if change == "downgrade" {
+				updated.Write = false
+			} else {
+				updated.Path = t.TempDir()
+				policy.ShellFolder = original.ID
+				policy.ShellNetwork = true
+			}
+			object(t, f.req("PATCH", path, f.origin, "", "", map[string]any{"nativePermissions": policy}, true), 200)
+			body := map[string]any{"folders": []FolderGrant{updated}, "nativePermissions": policy}
+			failure := object(t, f.req("PATCH", path, f.origin, "", "", body, true), 409)
+			if current := f.a.state.Pairings[pair]; failure["error"].(map[string]any)["code"] != "folder_changed" || current.Folders[0] != original || !current.NativePermissions.equal(policy) {
+				t.Fatal("the rejected save changed folder access or native permissions")
+			}
+			want := NativePermissions{WebAccess: true}
+			body["nativePermissions"] = want
+			object(t, f.req("PATCH", path, f.origin, "", "", body, true), 200)
+			if current := f.a.state.Pairings[pair]; current.Folders[0].Write != updated.Write || !current.NativePermissions.equal(want) {
+				t.Fatal("the corrected save did not commit both changes")
+			}
+		})
+	}
+}
+
 func TestClaudeRemoteHeaderHelperRequiresLocalConsent(t *testing.T) {
 	f, _, pair, _ := groupedNativeFixture(t)
 	path := "/api/pairings/" + pair
@@ -317,7 +349,11 @@ func TestClaudeMCPDiscoveryPreservesProjectScopeAndPrecedence(t *testing.T) {
 		}
 	}
 	writeConfig(filepath.Join(program.ProfileDir, ".claude.json"), map[string]any{
-		"mcpServers": map[string]any{"shared": server("user"), "global": server("global")},
+		"mcpServers": map[string]any{
+			"shared": server("user"), "global": server("global"),
+			"account-local":  map[string]any{"command": "fixture-program"},
+			"account-helper": map[string]any{"type": "http", "url": "https://example.test/helper", "headersHelper": "fixture-helper"},
+		},
 		"projects": map[string]any{
 			a.Path: map[string]any{"mcpServers": map[string]any{"shared": server("local"), "local-only": server("local-only")}},
 			b.Path: map[string]any{"mcpServers": map[string]any{"shared": server("local")}},
@@ -338,7 +374,7 @@ func TestClaudeMCPDiscoveryPreservesProjectScopeAndPrecedence(t *testing.T) {
 		return result
 	}
 	withA := discover(a)
-	if len(withA) != 4 || withA["mcp:shared"].entry.Scope != "local" ||
+	if len(withA) != 6 || withA["mcp:shared"].entry.Scope != "local" ||
 		withA["mcp:shared"].config["url"] != server("local")["url"] ||
 		withA["mcp:project-only"].entry.ProjectFolder != a.ID ||
 		withA["mcp:local-only"].entry.ProjectFolder != a.ID ||
@@ -349,6 +385,30 @@ func TestClaudeMCPDiscoveryPreservesProjectScopeAndPrecedence(t *testing.T) {
 		entries := discover(project)
 		if entries["mcp:shared"].entry.Hash == withA["mcp:shared"].entry.Hash || entries["mcp:project-only"].entry.ID != "" {
 			t.Fatal("a project grant followed a different coding folder")
+		}
+	}
+	private, withB := discover(FolderGrant{}), discover(b)
+	for _, id := range []string{"mcp:account-local", "mcp:account-helper"} {
+		before, inA, inB := private[id], withA[id], withB[id]
+		if before.entry.ProjectLaunchHash != "" || inA.entry.ProjectLaunchHash == "" || inA.entry.ProjectLaunchHash == inB.entry.ProjectLaunchHash {
+			t.Fatalf("%s launch approvals are missing or shared across folders", id)
+		}
+		accountGrant := before.entry.IntegrationGrant
+		if _, err := selectedIntegrations([]IntegrationGrant{accountGrant}, []nativeIntegrationConfig{before}); err != nil {
+			t.Fatalf("%s private approval was rejected: %v", id, err)
+		}
+		if _, err := selectedIntegrations([]IntegrationGrant{accountGrant}, []nativeIntegrationConfig{inA}); err == nil {
+			t.Fatalf("%s private approval also authorized a project launch", id)
+		}
+		projectGrant := accountGrant
+		projectGrant.Hash = inA.entry.ProjectLaunchHash
+		if _, err := selectedIntegrations([]IntegrationGrant{projectGrant}, []nativeIntegrationConfig{inA}); err != nil {
+			t.Fatalf("%s project-specific approval was rejected: %v", id, err)
+		}
+		for _, other := range []nativeIntegrationConfig{before, inB} {
+			if _, err := selectedIntegrations([]IntegrationGrant{projectGrant}, []nativeIntegrationConfig{other}); err == nil {
+				t.Fatalf("%s project approval carried over to another launch context", id)
+			}
 		}
 	}
 }

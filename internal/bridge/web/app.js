@@ -1290,7 +1290,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   const project=el('select',{'aria-label':'Project folder for MCP servers'});
   const program=el('select',{'aria-label':'AI program for integrations'},
     el('option',{value:''},'Choose an AI program'),...programs.map(item=>el('option',{value:item.id},item.name)));
-  const list=el('div',{class:'integration-list'}),status=el('small',{role:'status',class:'field-hint integration-status'});
+  const list=el('div',{class:'integration-list'}),status=el('small',{role:'status',tabindex:'-1',class:'field-hint integration-status'});
   const shellHelp=el('small',{class:'field-hint'},'Internet access starts off when you choose a different folder.');
   const shellFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(false)},'Manage shared folders');
   const projectFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(true)},'Manage shared folders');
@@ -1317,10 +1317,12 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   const removedProjects=desired=>Object.entries(initial.integrations??{}).flatMap(([id,grants])=>grants.filter(grant=>
     grant.projectFolder&&!desired[id]?.some(item=>item.id===grant.id&&item.projectFolder===grant.projectFolder)).map(integrationName));
   const setOptions=(select,empty,choices,value)=>{
-    const options=JSON.stringify(choices.map(({id,name,path})=>[id,name,path]));
+    const names=choices.map(folder=>folder.name||folder.path);
+    const visible=choices.map(({id,path},index)=>[id,names.indexOf(names[index])===names.lastIndexOf(names[index])?names[index]:path]);
+    const options=JSON.stringify(visible);
     if(select.dataset.options!==options){
       select.dataset.options=options;
-      select.replaceChildren(el('option',{value:''},empty),...choices.map(folder=>el('option',{value:folder.id},folder.name||folder.path)));
+      select.replaceChildren(el('option',{value:''},empty),...visible.map(([id,label])=>el('option',{value:id},label)));
     }
     if(select.value!==value)select.value=value;
   };
@@ -1356,11 +1358,15 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
     const label=Array.from(entry.name.replace(/\p{Cc}/gu,'').trim()).slice(0,240).join('');
     return {id:entry.id,hash:entry.hash,...(entry.local?{local:true}:{}),...(entry.projectFolder?{projectFolder:entry.projectFolder}:{}),...(label?{label}:{})};
   };
+  const launchEntry=(entry,projectSelected)=>projectSelected&&entry.projectLaunchHash?{...entry,hash:entry.projectLaunchHash}:entry;
   const draw=(id,items,verified)=>{
     const active=document.activeElement?.dataset.integrationKey;
     const grants=currentGrants(id);
-    const stale=grants.filter(grant=>!items.some(entry=>sameIntegration(grant,entry)));
-    const available=items.filter(entry=>!stale.some(grant=>grant.id===entry.id));
+    const hasProject=grants.some(grant=>grant.projectFolder);
+    const effective=items.map(entry=>launchEntry(entry,hasProject));
+    const stale=grants.filter(grant=>!effective.some(entry=>sameIntegration(grant,entry)));
+    const staleIDs=new Set(stale.map(grant=>grant.id));
+    const available=effective.filter(entry=>!staleIDs.has(entry.id));
     const set=(next,fallback)=>{
       if(locked)return;
       const focused=document.activeElement?.dataset.integrationKey;
@@ -1374,7 +1380,11 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
     const pick=entry=>set([...grants.filter(grant=>grant.id!==entry.id),grants.find(grant=>sameIntegration(grant,entry))??grantFor(entry)]);
     const controls=[];
     if(available.length){
-      controls.push(editControl('button','all',{type:'button',class:'button secondary',onclick:()=>set([...stale,...available.map(entry=>grants.find(grant=>sameIntegration(grant,entry))??grantFor(entry))])},'Select all listed'));
+      controls.push(editControl('button','all',{type:'button',class:'button secondary',onclick:()=>{
+        const projectSelected=[...stale,...available].some(entry=>entry.projectFolder);
+        set([...stale,...items.filter(entry=>!staleIDs.has(entry.id)).map(entry=>
+          grants.find(grant=>grant.id===entry.id)??grantFor(launchEntry(entry,projectSelected)))]);
+      }},'Select all listed'));
       controls.push(editControl('button','clear',{type:'button',class:'button secondary',onclick:()=>set(stale)},'Clear listed selections'));
     }
     if(!verified)controls.push(editControl('button','retry',{type:'button',class:'button secondary',onclick:()=>{if(!locked)void loadCatalog(true);}},'Retry check'));
@@ -1387,12 +1397,14 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
         el('small',{},scope+(entry.local?' · Runs a local program with your account access':''))));
     });
     const staleRows=stale.map(grant=>{
-      const updated=items.find(entry=>entry.id===grant.id),name=updated?.name||integrationName(grant);
+      const updated=effective.find(entry=>entry.id===grant.id),name=updated?.name||integrationName(grant);
+      const catalogEntry=items.find(entry=>entry.id===grant.id);
+      const moved=updated&&updated.hash!==grant.hash&&catalogEntry?.projectLaunchHash&&[catalogEntry.hash,catalogEntry.projectLaunchHash].includes(grant.hash);
       const remove=editControl('button',grant.id+':remove',{type:'button',class:'button secondary', 'aria-label':`Remove ${name}`,
         onclick:()=>set(grants.filter(item=>item.id!==grant.id),()=>(list.querySelector('button,input')??program).focus({preventScroll:true}))},'Remove');
       const review=updated?editControl('button',grant.id+':review',{type:'button',class:'button secondary','aria-label':`Use current version of ${name}`,
         onclick:()=>set([...grants.filter(item=>item.id!==grant.id),grantFor(updated)],()=>[...list.querySelectorAll('[data-integration-key]')].find(control=>control.dataset.integrationKey===grant.id)?.focus({preventScroll:true}))},'Use current version'):null;
-      return el('div',{class:'integration-stale'},el('div',{},el('strong',{},name),el('small',{},updated?'Changed since approval':verified?'Unavailable':'Couldn’t verify availability')),
+      return el('div',{class:'integration-stale'},el('div',{},el('strong',{},name),el('small',{},moved?'Review for the selected working folder':updated?'Changed since approval':verified?'Unavailable':'Couldn’t verify availability')),
         el('div',{class:'actions'},review,remove));
     });
     list.replaceChildren(...staleRows,...(controls.length?[el('div',{class:'actions integration-actions'},...controls)]:[]),...rows);
@@ -1408,8 +1420,10 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
     loadedKey=key;controller?.abort();
     const request=new AbortController();controller=request;
     const query=new URLSearchParams({program:id,folder:saved?folderID:''});
+    const retryFocused=force&&document.activeElement?.dataset.integrationKey==='retry';
     list.replaceChildren();
     status.textContent='Checking installed integrations…';
+    if(retryFocused)status.focus({preventScroll:true});
     try{
       const {integrations}=await api(`/pairings/${pair.id}/native-integrations?${query}`,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])});
       if(request.signal.aborted)return;
@@ -1419,6 +1433,10 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
       if(request.signal.aborted)return;
       status.textContent=error?.message||'Could not check this program.';
       draw(id,[],false);
+    }finally{
+      if(retryFocused&&!request.signal.aborted&&!locked&&document.activeElement===status){
+        (list.querySelector('[data-integration-key="retry"]')??list.querySelector('button,input')??program).focus({preventScroll:true});
+      }
     }
   }
   const overview=el('fieldset',{class:'native-overview'},

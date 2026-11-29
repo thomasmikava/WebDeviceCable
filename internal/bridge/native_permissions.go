@@ -98,6 +98,24 @@ func sameNativeFolder(a, b FolderGrant) bool {
 	return a.ID == b.ID && a.Path == b.Path && a.Identity == b.Identity
 }
 
+func nativeFolderRevoked(previous, current []FolderGrant, id string) bool {
+	before, hadFolder := nativeFolder(previous, id)
+	after, hasFolder := nativeFolder(current, id)
+	return !hadFolder || !hasFolder || !sameNativeFolder(before, after) || before.Write && !after.Write
+}
+
+func (p NativePermissions) usesFolder(id string) bool {
+	if p.ShellFolder == id {
+		return true
+	}
+	for _, grants := range p.Integrations {
+		if slices.ContainsFunc(grants, func(grant IntegrationGrant) bool { return grant.ProjectFolder == id }) {
+			return true
+		}
+	}
+	return false
+}
+
 func integrationProject(grants []IntegrationGrant) (string, bool) {
 	var project string
 	for _, grant := range grants {

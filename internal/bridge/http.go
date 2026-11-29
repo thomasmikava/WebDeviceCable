@@ -395,6 +395,11 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			folders := pairing.Folders
 			if in.Folders != nil {
 				folders = *in.Folders
+				for _, previous := range pairing.Folders {
+					if in.NativePermissions.usesFolder(previous.ID) && nativeFolderRevoked(pairing.Folders, folders, previous.ID) {
+						return fail(409, "folder_changed", "Remove native access for the changed folder before saving. Review its access again after saving the folder change.")
+					}
+				}
 			}
 			if err := a.validateNativePermissions(*in.NativePermissions, folders); err != nil {
 				return err

@@ -391,6 +391,11 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 	adapter := len(definitions) > 0
 	extended := adapter || access.web || access.folder != "" || len(access.integrations) > 0
 	workdir := dir
+	if access.project.ID != "" {
+		// Project MCP paths are relative to the CLI's working directory.
+		// Local account integrations need approval for this same launch context.
+		workdir = access.project.Path
+	}
 	if extended {
 		servers := map[string]any{}
 		if adapter {
@@ -434,12 +439,6 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 				}
 				if kind == "mcp" {
 					servers[name] = item.config
-					if item.entry.ProjectFolder != "" {
-						// Explicit MCP configs use the CLI's working directory for
-						// relative commands and header helpers. Restricted mode and
-						// the strict config still exclude inherited project settings.
-						workdir = access.project.Path
-					}
 				}
 			}
 		}

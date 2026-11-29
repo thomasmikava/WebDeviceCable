@@ -18,6 +18,8 @@ type nativeIntegration struct {
 	Name  string `json:"name"`
 	Kind  string `json:"kind"`
 	Scope string `json:"scope,omitempty"`
+	// Account-level local programs use a different approval when Claude starts in a project.
+	ProjectLaunchHash string `json:"projectLaunchHash,omitempty"`
 }
 
 type nativeIntegrationConfig struct {
@@ -40,7 +42,11 @@ func selectedIntegrations(grants []IntegrationGrant, available []nativeIntegrati
 	result := map[string]nativeIntegrationConfig{}
 	for _, grant := range grants {
 		for _, item := range available {
-			if item.entry.IntegrationGrant.sameSelection(grant) {
+			entry := item.entry.IntegrationGrant
+			if item.entry.ProjectLaunchHash != "" {
+				entry.Hash = item.entry.ProjectLaunchHash
+			}
+			if entry.sameSelection(grant) {
 				result[grant.ID] = item
 				break
 			}
@@ -136,6 +142,8 @@ func (a *App) claudeIntegrations(ctx context.Context, program AIProgram, auth cl
 			if scope != "user" {
 				item.entry.ProjectFolder = project.ID
 				item.entry.Hash = digest(strings.Join([]string{item.entry.Hash, scope, project.ID, project.Path, project.Identity}, "\x00"))
+			} else if item.entry.Local && project.ID != "" {
+				item.entry.ProjectLaunchHash = digest(strings.Join([]string{item.entry.Hash, "project-launch", project.ID, project.Path, project.Identity}, "\x00"))
 			}
 			result = append(result, item)
 		}
