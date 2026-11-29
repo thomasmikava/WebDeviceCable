@@ -40,7 +40,7 @@ func selectedIntegrations(grants []IntegrationGrant, available []nativeIntegrati
 	result := map[string]nativeIntegrationConfig{}
 	for _, grant := range grants {
 		for _, item := range available {
-			if item.entry.IntegrationGrant == grant {
+			if item.entry.IntegrationGrant.sameSelection(grant) {
 				result[grant.ID] = item
 				break
 			}

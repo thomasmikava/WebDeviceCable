@@ -507,18 +507,22 @@ func permissionSummary(p *Pairing) map[string]any {
 	return map[string]any{"webAccess": p.NativePermissions.WebAccess, "files": p.Files, "automaticApprovals": p.Automatic, "tools": tools, "grants": map[string]ToolGrant{}, "folders": folders}
 }
 
-// Both control APIs must revoke the coding sandbox when its folder is removed,
-// downgraded to read-only, or replaced under the same grant ID.
+// Both control APIs revoke native access tied to a folder that has been
+// removed, downgraded, or replaced under the same grant ID.
 func (a *App) replaceFolderGrants(s *State, p *Pairing, folders []FolderGrant) {
-	if id := p.NativePermissions.ShellFolder; id != "" {
-		previous, hadFolder := shellFolder(p.Folders, id)
-		current, hasFolder := shellFolder(folders, id)
-		if !hadFolder || !hasFolder || previous.Path != current.Path || previous.Identity != current.Identity {
-			p.NativePermissions.ShellFolder = ""
-			p.NativePermissions.ShellNetwork = false
-			p.NativePermissions.clearProjectIntegrations()
-			a.cancelNativePermissionWork(s, p.ID)
-		}
+	revoked := func(id string) bool {
+		previous, hadFolder := nativeFolder(p.Folders, id)
+		current, hasFolder := nativeFolder(folders, id)
+		return !hadFolder || !hasFolder || !sameNativeFolder(previous, current) || previous.Write && !current.Write
+	}
+	changed := p.NativePermissions.revokeProjectIntegrations(revoked)
+	if id := p.NativePermissions.ShellFolder; id != "" && revoked(id) {
+		p.NativePermissions.ShellFolder = ""
+		p.NativePermissions.ShellNetwork = false
+		changed = true
+	}
+	if changed {
+		a.cancelNativePermissionWork(s, p.ID)
 	}
 	p.Folders = folders
 	a.cancelPermissionWork(s, p.ID, "permissions_changed")

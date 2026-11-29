@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // NativePermissions is an owner grant. Website requests can only suggest web access.
@@ -24,6 +26,12 @@ type IntegrationGrant struct {
 	Hash          string `json:"hash"`
 	Local         bool   `json:"local,omitempty"`
 	ProjectFolder string `json:"projectFolder,omitempty"`
+	Label         string `json:"label,omitempty"`
+}
+
+func (g IntegrationGrant) sameSelection(other IntegrationGrant) bool {
+	g.Label, other.Label = "", ""
+	return g == other
 }
 
 func (p NativePermissions) equal(other NativePermissions) bool {
@@ -35,7 +43,7 @@ func (p NativePermissions) equal(other NativePermissions) bool {
 func (p NativePermissions) addsLocalIntegration(previous NativePermissions) bool {
 	for program, grants := range p.Integrations {
 		for _, grant := range grants {
-			if grant.Local && !slices.Contains(previous.Integrations[program], grant) {
+			if grant.Local && !slices.ContainsFunc(previous.Integrations[program], grant.sameSelection) {
 				return true
 			}
 		}
@@ -43,33 +51,64 @@ func (p NativePermissions) addsLocalIntegration(previous NativePermissions) bool
 	return false
 }
 
-func (p *NativePermissions) clearProjectIntegrations() {
+func (p *NativePermissions) revokeProjectIntegrations(revoked func(string) bool) bool {
+	changed := false
 	for program, grants := range p.Integrations {
-		grants = slices.DeleteFunc(grants, func(grant IntegrationGrant) bool { return grant.ProjectFolder != "" })
+		before := len(grants)
+		grants = slices.DeleteFunc(grants, func(grant IntegrationGrant) bool {
+			return grant.ProjectFolder != "" && revoked(grant.ProjectFolder)
+		})
+		changed = changed || len(grants) != before
 		if len(grants) == 0 {
 			delete(p.Integrations, program)
 		} else {
 			p.Integrations[program] = grants
 		}
 	}
+	return changed
 }
 
 func (p NativePermissions) forProgram(id string) NativePermissions {
-	grants := p.Integrations[id]
+	grants := slices.Clone(p.Integrations[id])
 	p.Integrations = nil
 	if len(grants) != 0 {
+		for i := range grants {
+			grants[i].Label = ""
+		}
 		p.Integrations = map[string][]IntegrationGrant{id: grants}
 	}
 	return p
 }
 
-func shellFolder(folders []FolderGrant, id string) (FolderGrant, bool) {
+func nativeFolder(folders []FolderGrant, id string) (FolderGrant, bool) {
 	for _, folder := range folders {
-		if folder.ID == id && folder.Write {
+		if id != "" && folder.ID == id {
 			return folder, true
 		}
 	}
 	return FolderGrant{}, false
+}
+
+func shellFolder(folders []FolderGrant, id string) (FolderGrant, bool) {
+	folder, ok := nativeFolder(folders, id)
+	return folder, ok && folder.Write
+}
+
+func sameNativeFolder(a, b FolderGrant) bool {
+	return a.ID == b.ID && a.Path == b.Path && a.Identity == b.Identity
+}
+
+func integrationProject(grants []IntegrationGrant) (string, bool) {
+	var project string
+	for _, grant := range grants {
+		if grant.ProjectFolder != "" {
+			if project != "" && project != grant.ProjectFolder {
+				return "", false
+			}
+			project = grant.ProjectFolder
+		}
+	}
+	return project, true
 }
 
 func (a *App) validateNativePermissions(p NativePermissions, folders []FolderGrant) error {
@@ -94,10 +133,22 @@ func (a *App) validateNativePermissions(p NativePermissions, folders []FolderGra
 			if grant.ID == "" || len(grant.ID) > 300 || strings.ContainsAny(grant.ID, "\x00\r\n") || !validStorageID(grant.Hash) || seen[grant.ID] {
 				return fail(400, "invalid_native_permissions", "Review the installed integrations before saving.")
 			}
-			if grant.ProjectFolder != "" && (program.Type != "claude" || grant.ProjectFolder != p.ShellFolder) {
-				return fail(400, "invalid_native_permissions", "Review project MCP servers for the selected coding folder.")
+			if len(grant.Label) > 960 || !utf8.ValidString(grant.Label) || strings.IndexFunc(grant.Label, unicode.IsControl) >= 0 {
+				return fail(400, "invalid_native_permissions", "Review the integration names before saving.")
 			}
 			seen[grant.ID] = true
+		}
+		project, single := integrationProject(grants)
+		if !single {
+			return fail(400, "invalid_native_permissions", "Choose one project folder for each Claude Code program.")
+		}
+		if project != "" {
+			if _, ok := nativeFolder(folders, project); !ok || program.Type != "claude" {
+				return fail(400, "invalid_native_permissions", "Review project MCP servers for a shared folder.")
+			}
+			if p.ShellFolder != "" && p.ShellFolder != project {
+				return fail(400, "invalid_native_permissions", "Choose the same folder for shell commands and Claude project MCP, or turn off shell commands.")
+			}
 		}
 	}
 	return nil
@@ -143,22 +194,36 @@ func (a *App) nativeAccessForJob(job string, program AIProgram) (nativeAccess, e
 		return nativeAccess{}, context.Canceled
 	}
 	access := nativeAccess{web: policy.WebAccess, network: policy.ShellNetwork, integrations: policy.Integrations[program.ID]}
-	if policy.ShellFolder == "" {
-		return access, nil
+	project, single := integrationProject(access.integrations)
+	if !single || project != "" && (program.Type != "claude" || policy.ShellFolder != "" && policy.ShellFolder != project) {
+		return nativeAccess{}, fail(403, "folder_not_granted", "Review the Claude project folder in WDC.")
 	}
-	if program.Type == "claude" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		return nativeAccess{}, fail(503, "native_shell_unavailable", "Claude Code shell isolation requires macOS or Linux. Select another program or turn off shell access.")
+	if project != "" {
+		folder, ok := nativeFolder(pairing.Folders, project)
+		if !ok {
+			return nativeAccess{}, fail(403, "folder_not_granted", "Share the Claude project folder in WDC.")
+		}
+		access.project = folder
 	}
-	folder, ok := shellFolder(pairing.Folders, policy.ShellFolder)
-	if !ok {
-		return nativeAccess{}, fail(403, "folder_not_granted", "Select an editable coding folder in WDC.")
+	folder := access.project
+	if policy.ShellFolder != "" {
+		if program.Type == "claude" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			return nativeAccess{}, fail(503, "native_shell_unavailable", "Claude Code shell isolation requires macOS or Linux. Select another program or turn off shell access.")
+		}
+		var ok bool
+		folder, ok = shellFolder(pairing.Folders, policy.ShellFolder)
+		if !ok {
+			return nativeAccess{}, fail(403, "folder_not_granted", "Select an editable coding folder in WDC.")
+		}
+		access.folder = folder.Path
 	}
-	root, err := a.openNativeCodingFolder(program, folder)
-	if err != nil {
-		return nativeAccess{}, err
+	if folder.ID != "" {
+		root, err := a.openNativeCodingFolder(program, folder)
+		if err != nil {
+			return nativeAccess{}, err
+		}
+		root.Close()
 	}
-	root.Close()
-	access.folder, access.project = folder.Path, folder
 	return access, nil
 }
 

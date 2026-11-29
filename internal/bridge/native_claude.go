@@ -469,8 +469,8 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 		if err != nil {
 			return err
 		}
-		if current.folder != access.folder {
-			return fail(403, "folder_changed", "The coding folder changed. Start a new session.")
+		if current.folder != access.folder || !sameNativeFolder(current.project, access.project) {
+			return fail(403, "folder_changed", "The coding or MCP project folder changed. Start a new session.")
 		}
 		auth, err := claudeAccount(path, dir, program)
 		if err != nil {

@@ -255,14 +255,17 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 		}
 		var project FolderGrant
 		if program.Type == "claude" {
-			folderID := pair.NativePermissions.ShellFolder
+			folderID, _ := integrationProject(pair.NativePermissions.Integrations[program.ID])
+			if folderID == "" {
+				folderID = pair.NativePermissions.ShellFolder
+			}
 			if query.Has("folder") {
 				folderID = query.Get("folder")
 			}
 			if folderID != "" {
-				project, ok = shellFolder(pair.Folders, folderID)
+				project, ok = nativeFolder(pair.Folders, folderID)
 				if !ok {
-					return fail(403, "folder_not_granted", "Save edit access to the coding folder before reviewing its project MCP servers.")
+					return fail(403, "folder_not_granted", "Share the project folder before reviewing its MCP servers.")
 				}
 			}
 		}
@@ -278,9 +281,9 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			if pair == nil || pair.Revoked {
 				return fail(404, "not_found", "Connection not found.")
 			}
-			folder, ok := shellFolder(pair.Folders, project.ID)
-			if !ok || folder.Path != project.Path || folder.Identity != project.Identity {
-				return fail(409, "folder_changed", "The coding folder changed while its integrations were loading.")
+			folder, ok := nativeFolder(pair.Folders, project.ID)
+			if !ok || !sameNativeFolder(folder, project) {
+				return fail(409, "folder_changed", "The project folder changed while its integrations were loading.")
 			}
 		}
 		if err != nil {

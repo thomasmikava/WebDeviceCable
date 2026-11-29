@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source=(await readFile(new URL('../internal/bridge/web/app.js',import.meta.url),'utf8')).replace(/^import .*;\n/,'').replace(/^void boot\(\);$/m,'');
 class Element {
   constructor(tag='div'){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.attrs={};this.value='';this.hidden=false;this.classList={add(){},toggle(){}};this.elements=new Proxy({namedItem:()=>new Element()}, {get:(target,key)=>target[key]??new Element()});}
-  setAttribute(key,value){this.attrs[key]=String(value);if(key==='value')this.value=String(value);}
+  setAttribute(key,value){this.attrs[key]=String(value);if(key==='value'||key==='id')this[key]=String(value);}
   getAttribute(key){return this.attrs[key];}
   append(...nodes){this.children.push(...nodes);for(const node of nodes)if(node instanceof Element)node.parentElement=this;}
   prepend(node){this.children.unshift(node);}
@@ -16,6 +16,7 @@ class Element {
   querySelector(selector){if(selector==='.form-error, .form-notice')return this.children.find(node=>node instanceof Element&&['form-error','form-notice'].includes(node.className))??null;return selector==='.dialog-actions'?this.footer:null;}
   querySelectorAll(){return [];}
   before(node){this.parentElement.append(node);}
+  after(node){if(this.parentElement){node.remove();const siblings=this.parentElement.children;siblings.splice(siblings.indexOf(this)+1,0,node);node.parentElement=this.parentElement;}}
   remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(node=>node!==this);}
   setCustomValidity(value){this.validationMessage=value;}
   focus(){}
@@ -26,7 +27,7 @@ function panel(options={}){
   const document={hidden:false,title:'',hasFocus:()=>true,body:new Element(),getElementById:get,querySelector:selector=>selector==='.skip-link'?get('skip'):null,querySelectorAll:()=>[],createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>String(text),addEventListener(){}};
   class Notification {static permission='granted';constructor(title,options){this.title=title;this.options=options;alerts.push(this);}close(){this.closed=true;}}
   const window={Notification,localStorage:options.local??storage(),sessionStorage:storage(),addEventListener(){},focus(){this.focused=true;},scrollTo(){}};
-  const context=vm.createContext({document,window,Notification,Node:Element,HTMLElement:Element,HTMLButtonElement:Element,HTMLSelectElement:Element,HTMLDialogElement:Element,localStorage:window.localStorage,sessionStorage:window.sessionStorage,URL,URLSearchParams,AbortSignal,crypto:globalThis.crypto,location:{hash:''},setInterval(){},setTimeout(){},clearInterval(){},clearTimeout(){},requestAnimationFrame:fn=>fn(),console});
+  const context=vm.createContext({document,window,Notification,Node:Element,HTMLElement:Element,HTMLButtonElement:Element,HTMLSelectElement:Element,HTMLDialogElement:Element,localStorage:window.localStorage,sessionStorage:window.sessionStorage,URL,URLSearchParams,AbortController,AbortSignal,crypto:globalThis.crypto,location:{hash:''},setInterval(){},setTimeout(){},clearInterval(){},clearTimeout(){},requestAnimationFrame:fn=>fn(),console});
   vm.runInContext(source,context);
   const run=code=>vm.runInContext(code,context);
   run(`state={deviceId:'fixture',pairings:[],jobs:[],permissions:[],providers:[],programs:[],pairingRequests:[],relayConnections:[]};csrf='test';loadDevicePreferences();`);
@@ -133,10 +134,26 @@ test('an app requesting automatic approvals starts off and needs the owner choic
 test('a suggested web access default can be cleared and stays off when the review refreshes',()=>{
   const p=panel();p.run('const info={name:"Writer",permissionDefaults:{webAccess:true}};let review=connectionReview(info,"request");');
   assert.equal(p.run('reviewDecision("request").webAccess'),true);
-  p.run('const web=review.children[3].children[0];web.checked=false;web.onchange();review=connectionReview(info,"request");');
-  assert.equal(p.run('review.children[3].children[0].checked'),false);
+  assert.match(p.run('review.children[0].children[0].attrs["aria-describedby"]'),/^web-access-suggestion-/);
+  p.run('const web=review.children[0].children[0];web.checked=false;web.onchange();review=connectionReview(info,"request");');
+  assert.equal(p.run('review.children[0].children[0].checked'),false);
   assert.equal(p.run('reviewDecision("request").webAccess'),false);
   assert.equal(p.run('connectionReview({name:"Other app"},"other");reviewDecision("other").webAccess'),false);
+});
+
+test('a catalog response received during a save leaves the permission draft frozen',async()=>{
+  const p=panel();let deliver;
+  p.context.catalog=()=>new Promise(resolve=>{deliver=resolve;});
+  p.run('api=catalog;state.programs=[{id:"claude",type:"claude",name:"Claude Code"}];let edits=0;const draft=nativePermissionDraft({id:"pair"},[],()=>edits++,()=>{});draft.open();draft.lock(true);');
+  deliver({integrations:[{id:'mcp:late',hash:'hash',name:'Late integration',kind:'mcp'}]});
+  await new Promise(resolve=>setImmediate(resolve));
+  const input=p.run('draft.editor.children[3].children[1].children[0]');
+  assert.equal(p.run('draft.editor.disabled'),true);
+  input.checked=true;input.onchange();
+  assert.equal(p.run('edits'),0);
+  assert.equal(p.run('Object.keys(draft.read().integrations).length'),0);
+  p.run('draft.lock(false)');input.onchange();
+  assert.equal(p.run('draft.read().integrations.claude[0].label'),'Late integration');
 });
 
 test('history choices resolve both overrides and show the current global value',()=>{
