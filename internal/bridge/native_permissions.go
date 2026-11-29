@@ -20,9 +20,10 @@ type NativePermissions struct {
 }
 
 type IntegrationGrant struct {
-	ID    string `json:"id"`
-	Hash  string `json:"hash"`
-	Local bool   `json:"local,omitempty"`
+	ID            string `json:"id"`
+	Hash          string `json:"hash"`
+	Local         bool   `json:"local,omitempty"`
+	ProjectFolder string `json:"projectFolder,omitempty"`
 }
 
 func (p NativePermissions) equal(other NativePermissions) bool {
@@ -40,6 +41,17 @@ func (p NativePermissions) addsLocalIntegration(previous NativePermissions) bool
 		}
 	}
 	return false
+}
+
+func (p *NativePermissions) clearProjectIntegrations() {
+	for program, grants := range p.Integrations {
+		grants = slices.DeleteFunc(grants, func(grant IntegrationGrant) bool { return grant.ProjectFolder != "" })
+		if len(grants) == 0 {
+			delete(p.Integrations, program)
+		} else {
+			p.Integrations[program] = grants
+		}
+	}
 }
 
 func (p NativePermissions) forProgram(id string) NativePermissions {
@@ -82,6 +94,9 @@ func (a *App) validateNativePermissions(p NativePermissions, folders []FolderGra
 			if grant.ID == "" || len(grant.ID) > 300 || strings.ContainsAny(grant.ID, "\x00\r\n") || !validStorageID(grant.Hash) || seen[grant.ID] {
 				return fail(400, "invalid_native_permissions", "Review the installed integrations before saving.")
 			}
+			if grant.ProjectFolder != "" && (program.Type != "claude" || grant.ProjectFolder != p.ShellFolder) {
+				return fail(400, "invalid_native_permissions", "Review project MCP servers for the selected coding folder.")
+			}
 			seen[grant.ID] = true
 		}
 	}
@@ -107,6 +122,7 @@ func (a *App) cancelNativePermissionWork(s *State, pairing string) {
 type nativeAccess struct {
 	web, network       bool
 	folder             string
+	project            FolderGrant
 	integrations       []IntegrationGrant
 	claudeServerPolicy []map[string]string
 }
@@ -137,6 +153,16 @@ func (a *App) nativeAccessForJob(job string, program AIProgram) (nativeAccess, e
 	if !ok {
 		return nativeAccess{}, fail(403, "folder_not_granted", "Select an editable coding folder in WDC.")
 	}
+	root, err := a.openNativeCodingFolder(program, folder)
+	if err != nil {
+		return nativeAccess{}, err
+	}
+	root.Close()
+	access.folder, access.project = folder.Path, folder
+	return access, nil
+}
+
+func (a *App) openNativeCodingFolder(program AIProgram, folder FolderGrant) (*os.Root, error) {
 	profile := program.ProfileDir
 	if profile != "" {
 		profile = filepath.Clean(profile)
@@ -146,18 +172,17 @@ func (a *App) nativeAccessForJob(job string, program AIProgram) (nativeAccess, e
 	}
 	resolved, e := filepath.EvalSymlinks(folder.Path)
 	if e != nil || resolved != folder.Path || a.protectedFolder(folder.Path) || profile != "" && (insidePath(profile, folder.Path) || insidePath(folder.Path, profile)) {
-		return nativeAccess{}, fail(403, "folder_changed", "The coding folder changed or overlaps a private configuration directory.")
+		return nil, fail(403, "folder_changed", "The coding folder changed or overlaps a private configuration directory.")
 	}
 	root, e := os.OpenRoot(folder.Path)
 	if e != nil {
-		return nativeAccess{}, fail(403, "folder_unavailable", "The coding folder is unavailable.")
+		return nil, fail(403, "folder_unavailable", "The coding folder is unavailable.")
 	}
-	defer root.Close()
-	if identity, e := rootIdentity(root); e != nil || identity != folder.Identity {
-		return nativeAccess{}, fail(403, "folder_changed", "The coding folder was replaced. Review it in WDC.")
+	if identity, err := rootIdentity(root); err != nil || identity != folder.Identity {
+		root.Close()
+		return nil, fail(403, "folder_changed", "The coding folder was replaced. Review it in WDC.")
 	}
-	access.folder = folder.Path
-	return access, nil
+	return root, nil
 }
 
 func nativeInstructions(access nativeAccess) string {

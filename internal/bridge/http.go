@@ -244,21 +244,50 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 		return nil
 	}))
 	mux.HandleFunc("GET /api/pairings/{id}/native-integrations", control(func(w http.ResponseWriter, r *http.Request) error {
-		if a.state.Pairings[r.PathValue("id")] == nil {
+		pair := a.state.Pairings[r.PathValue("id")]
+		if pair == nil || pair.Revoked {
 			return fail(404, "not_found", "Connection not found.")
 		}
-		program, ok := a.program(r.URL.Query().Get("program"))
+		query := r.URL.Query()
+		program, ok := a.program(query.Get("program"))
 		if !ok || program.Type == "custom" {
 			return fail(400, "invalid_program", "Select Codex or Claude Code.")
 		}
+		var project FolderGrant
+		if program.Type == "claude" {
+			folderID := pair.NativePermissions.ShellFolder
+			if query.Has("folder") {
+				folderID = query.Get("folder")
+			}
+			if folderID != "" {
+				project, ok = shellFolder(pair.Folders, folderID)
+				if !ok {
+					return fail(403, "folder_not_granted", "Save edit access to the coding folder before reviewing its project MCP servers.")
+				}
+			}
+		}
 		var items []nativeIntegration
 		var err error
-		a.connectionNetwork(func() { items, err = a.discoverNativeIntegrations(r.Context(), program) })
+		a.connectionNetwork(func() { items, err = a.discoverNativeIntegrations(r.Context(), program, project) })
 		current, exists := a.program(program.ID)
 		if a.closed || !exists || current.hash() != program.hash() {
 			return fail(409, "program_changed", "The AI program changed while its integrations were loading.")
 		}
+		if project.ID != "" {
+			pair = a.state.Pairings[pair.ID]
+			if pair == nil || pair.Revoked {
+				return fail(404, "not_found", "Connection not found.")
+			}
+			folder, ok := shellFolder(pair.Folders, project.ID)
+			if !ok || folder.Path != project.Path || folder.Identity != project.Identity {
+				return fail(409, "folder_changed", "The coding folder changed while its integrations were loading.")
+			}
+		}
 		if err != nil {
+			var failure *apiError
+			if errors.As(err, &failure) {
+				return failure
+			}
 			return fail(503, "native_integrations_unavailable", "WDC could not read integrations from this program. Check its installation, profile and sign-in.")
 		}
 		writeJSON(w, 200, map[string]any{"integrations": items})
@@ -409,20 +438,12 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			if in.Files != nil {
 				a.setFiles(s, id, *in.Files)
 			}
+			if in.Folders != nil {
+				a.replaceFolderGrants(s, p, *in.Folders)
+			}
 			if in.NativePermissions != nil && !p.NativePermissions.equal(*in.NativePermissions) {
 				p.NativePermissions = *in.NativePermissions
 				a.cancelNativePermissionWork(s, id)
-			}
-			if in.Folders != nil {
-				if p.NativePermissions.ShellFolder != "" {
-					a.cancelNativePermissionWork(s, id)
-					if _, ok := shellFolder(*in.Folders, p.NativePermissions.ShellFolder); !ok {
-						p.NativePermissions.ShellFolder = ""
-						p.NativePermissions.ShellNetwork = false
-					}
-				}
-				p.Folders = *in.Folders
-				a.cancelPermissionWork(s, id, "permissions_changed")
 			}
 			if in.Actions != nil {
 				p.Actions = grants

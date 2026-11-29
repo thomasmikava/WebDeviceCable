@@ -74,7 +74,15 @@ func claudeFixtureMain() {
 			os.Exit(93)
 		}
 	}
-	for _, flag := range []string{"--restricted", "--safe-mode", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--no-chrome"} {
+	id, mode := value("--session-id"), value("--model")
+	if fixtureMode, err := os.ReadFile(filepath.Join(root, "stream-mode")); err == nil {
+		mode = string(fixtureMode)
+	}
+	flags := []string{"--restricted", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--no-chrome"}
+	if mode != "project-mcp" {
+		flags = append(flags, "--safe-mode")
+	}
+	for _, flag := range flags {
 		found := false
 		for _, arg := range os.Args {
 			found = found || arg == flag
@@ -83,12 +91,18 @@ func claudeFixtureMain() {
 			os.Exit(94)
 		}
 	}
-	if value("--tools") != "" || value("--disallowedTools") != "mcp__*" || value("--permission-mode") != "dontAsk" || value("--permission-prompts") != "none" {
+	if value("--permission-mode") != "dontAsk" || value("--permission-prompts") != "none" || value("--setting-sources") != "" {
 		os.Exit(95)
 	}
-	id, mode := value("--session-id"), value("--model")
-	if fixtureMode, err := os.ReadFile(filepath.Join(root, "stream-mode")); err == nil {
-		mode = string(fixtureMode)
+	if mode == "project-mcp" {
+		raw, err := os.ReadFile(value("--mcp-config"))
+		var granted claudeMCPConfig
+		if value("--tools") != "Bash" || err != nil || json.Unmarshal(raw, &granted) != nil ||
+			len(granted.Servers) != 1 || granted.Servers["reviewed"]["url"] != "https://example.test/reviewed" {
+			os.Exit(95)
+		}
+	} else if value("--tools") != "" || value("--disallowedTools") != "mcp__*" {
+		os.Exit(95)
 	}
 	dir, _ := os.Getwd()
 	prompts := []string{}
@@ -119,6 +133,10 @@ func claudeFixtureMain() {
 		}
 		tools := []string{}
 		mcp := []any{}
+		if mode == "project-mcp" {
+			tools = []string{"Bash", "mcp__reviewed__fixture"}
+			mcp = []any{map[string]string{"name": "reviewed", "status": "connected"}}
+		}
 		if mode == "badtools" {
 			tools = []string{"Bash"}
 		}
@@ -431,5 +449,51 @@ func TestClaudeLeaseLossStopsOnlyItsOwnedSession(t *testing.T) {
 	defer f.a.mu.Unlock()
 	if job := findJob(&f.a.state, id); job.Status != "cancelled" {
 		t.Fatalf("lease did not cancel its native job: %+v", job)
+	}
+}
+
+func TestClaudeRunsOnlyReviewedMCPFromCodingProject(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Claude shell isolation is limited to macOS and Linux")
+	}
+	f, root := claudeFixture(t)
+	if err := os.WriteFile(filepath.Join(root, "stream-mode"), []byte("project-mcp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	config := `{"mcpServers":{"reviewed":{"type":"http","url":"https://example.test/reviewed"},"unreviewed":{"type":"http","url":"https://example.test/unreviewed"}}}`
+	if err := os.WriteFile(filepath.Join(project, ".mcp.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	origin := "https://coding.example"
+	token, pair := f.pair(t, "coding", origin, "owner", true)
+	lease := f.lease(t, origin, token)
+	path := "/api/pairings/" + pair
+	object(t, f.req("PATCH", path, f.origin, "", "", map[string]any{"folders": []FolderGrant{{Path: project, Write: true}}}, true), 200)
+	folder := f.a.state.Pairings[pair].Folders[0]
+	inventory := object(t, f.req("GET", path+"/native-integrations?program=claude&folder="+folder.ID, f.origin, "", "", nil, true), 200)
+	var grants []IntegrationGrant
+	for _, raw := range inventory["integrations"].([]any) {
+		entry := raw.(map[string]any)
+		if entry["id"] == "mcp:reviewed" {
+			grants = append(grants, IntegrationGrant{ID: "mcp:reviewed", Hash: entry["hash"].(string), ProjectFolder: entry["projectFolder"].(string)})
+		}
+	}
+	if len(grants) != 1 {
+		t.Fatal("reviewed project entry is missing from the owner inventory")
+	}
+	policy := NativePermissions{ShellFolder: folder.ID, Integrations: map[string][]IntegrationGrant{"claude": grants}}
+	object(t, f.req("PATCH", path, f.origin, "", "", map[string]any{"nativePermissions": policy}, true), 200)
+	session := createConversation(t, f, origin, token, lease, map[string]any{"provider": "claude", "mode": "app-tools"})
+	id := conversationTurnJob(t, f, origin, token, lease, session, "native-project-mcp-turn", "Start in the coding folder")
+	job := waitClaudeJob(t, f, id, func(job *Job) bool { return terminal(job.Status) })
+	if job.Status != "completed" {
+		t.Fatalf("reviewed project session did not complete: %+v", job)
+	}
+	var reply struct {
+		CWD string `json:"cwd"`
+	}
+	if err := json.Unmarshal([]byte(job.Output), &reply); err != nil || reply.CWD != folder.Path {
+		t.Fatal("reviewed project MCP was launched outside its coding folder", err, reply)
 	}
 }

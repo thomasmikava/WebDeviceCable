@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,8 +15,9 @@ import (
 
 type nativeIntegration struct {
 	IntegrationGrant
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+	Scope string `json:"scope,omitempty"`
 }
 
 type nativeIntegrationConfig struct {
@@ -27,7 +29,7 @@ func makeNativeIntegration(program AIProgram, account, kind, id, name string, co
 	raw, _ := json.Marshal(config)
 	return nativeIntegrationConfig{
 		entry: nativeIntegration{
-			IntegrationGrant: IntegrationGrant{ID: kind + ":" + id, Local: config["command"] != nil || kind == "plugin", Hash: digest(program.hash() + "\x00" + account + "\x00" + kind + "\x00" + id + "\x00" + string(raw))},
+			IntegrationGrant: IntegrationGrant{ID: kind + ":" + id, Local: config["command"] != nil || config["headersHelper"] != nil || kind == "plugin", Hash: digest(program.hash() + "\x00" + account + "\x00" + kind + "\x00" + id + "\x00" + string(raw))},
 			Name:             name, Kind: kind,
 		},
 		config: config,
@@ -92,7 +94,11 @@ func codexIntegrations(ctx context.Context, rpc *nativeRPC, program AIProgram, a
 	return result, nil
 }
 
-func claudeIntegrations(ctx context.Context, program AIProgram, auth claudeAuth, executable, workdir string, cloud bool) ([]nativeIntegrationConfig, error) {
+type claudeMCPConfig struct {
+	Servers map[string]map[string]any `json:"mcpServers"`
+}
+
+func (a *App) claudeIntegrations(ctx context.Context, program AIProgram, auth claudeAuth, executable, workdir string, project FolderGrant, cloud bool) ([]nativeIntegrationConfig, error) {
 	// Claude stores user-scoped servers in .claude.json. With a custom config
 	// directory the file sits inside that directory instead of the home folder.
 	dir := auth.ConfigDirectory
@@ -105,7 +111,8 @@ func claudeIntegrations(ctx context.Context, program AIProgram, auth claudeAuth,
 	}
 	raw, err := ReadLocalFile(filepath.Join(dir, ".claude.json"), 16<<20)
 	var config struct {
-		Servers map[string]map[string]any `json:"mcpServers"`
+		claudeMCPConfig
+		Projects map[string]claudeMCPConfig `json:"projects"`
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
@@ -115,13 +122,50 @@ func claudeIntegrations(ctx context.Context, program AIProgram, auth claudeAuth,
 			return nil, err
 		}
 	}
-	result := make([]nativeIntegrationConfig, 0, len(config.Servers))
 	account := auth.OrgID + ":" + strings.ToLower(auth.Email)
-	for id, server := range config.Servers {
-		if actionID.MatchString(id) && id != "wdc" && !strings.Contains(id, "__") && server != nil {
-			result = append(result, makeNativeIntegration(program, account, "mcp", id, id, server))
+	var result []nativeIntegrationConfig
+	seen := map[string]bool{}
+	appendScope := func(servers map[string]map[string]any, scope string) {
+		for id, server := range servers {
+			if seen[id] || !actionID.MatchString(id) || id == "wdc" || strings.Contains(id, "__") || server == nil {
+				continue
+			}
+			seen[id] = true
+			item := makeNativeIntegration(program, account, "mcp", id, id, server)
+			item.entry.Scope = scope
+			if scope != "user" {
+				item.entry.ProjectFolder = project.ID
+				item.entry.Hash = digest(strings.Join([]string{item.entry.Hash, scope, project.ID, project.Path, project.Identity}, "\x00"))
+			}
+			result = append(result, item)
 		}
 	}
+	if project.ID != "" {
+		projectConfig, err := a.readClaudeProjectMCP(program, project)
+		if err != nil {
+			return nil, err
+		}
+		local, exact := config.Projects[project.Path]
+		if !exact {
+			// Claude may store the spelling used to reach the directory, such
+			// as /var instead of /private/var on macOS.
+			for key, candidate := range config.Projects {
+				if !filepath.IsAbs(key) {
+					continue
+				}
+				if canonical, err := filepath.EvalSymlinks(key); err == nil && canonical == project.Path {
+					if exact {
+						return nil, errors.New("multiple Claude project entries match the coding folder")
+					}
+					local, exact = candidate, true
+				}
+			}
+		}
+		// Claude uses local, then project, then user precedence for duplicate names.
+		appendScope(local.Servers, "local")
+		appendScope(projectConfig.Servers, "project")
+	}
+	appendScope(config.Servers, "user")
 	if cloud {
 		// Strict empty configuration prevents this metadata probe from starting
 		// anyone's local MCP executables. Cloud entries are provider-discovered.
@@ -131,6 +175,34 @@ func claudeIntegrations(ctx context.Context, program AIProgram, auth claudeAuth,
 		}
 	}
 	return result, nil
+}
+
+func (a *App) readClaudeProjectMCP(program AIProgram, project FolderGrant) (claudeMCPConfig, error) {
+	var config claudeMCPConfig
+	root, err := a.openNativeCodingFolder(program, project)
+	if err != nil {
+		return config, err
+	}
+	defer root.Close()
+	file, err := openWorkspaceFile(root, ".mcp.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return config, nil
+	}
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+	const limit = 1 << 20
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return config, errors.New("invalid project MCP config file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || len(raw) > limit {
+		return config, errors.New("project MCP config could not be read")
+	}
+	err = json.Unmarshal(raw, &config)
+	return config, err
 }
 
 func claudeConnectorEntries(program AIProgram, account, inventory string) []nativeIntegrationConfig {
@@ -150,7 +222,7 @@ func claudeConnectorEntries(program AIProgram, account, inventory string) []nati
 	return entries
 }
 
-func (a *App) discoverNativeIntegrations(ctx context.Context, program AIProgram) ([]nativeIntegration, error) {
+func (a *App) discoverNativeIntegrations(ctx context.Context, program AIProgram, project FolderGrant) ([]nativeIntegration, error) {
 	ctx, cancel := context.WithTimeout(withProgram(ctx, program), 12*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp(a.dir, "native-catalog-")
@@ -201,7 +273,7 @@ func (a *App) discoverNativeIntegrations(ctx context.Context, program AIProgram)
 		if err := claudePolicy(account); err != nil {
 			return nil, err
 		}
-		entries, err = claudeIntegrations(ctx, program, account, path, dir, true)
+		entries, err = a.claudeIntegrations(ctx, program, account, path, dir, project, true)
 		if err != nil {
 			return nil, err
 		}

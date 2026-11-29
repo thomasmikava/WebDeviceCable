@@ -2,6 +2,9 @@ package bridge
 
 import (
 	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -186,5 +189,166 @@ func TestNativeLocalIntegrationRequiresExplicitOwnerConsent(t *testing.T) {
 	object(t, f.req("PATCH", path, f.origin, "", "", body, true), 200)
 	if !f.a.state.Pairings[pairing].NativePermissions.equal(policy) {
 		t.Fatal("the confirmed local integration was not saved")
+	}
+}
+
+func TestBothFolderAPIsRevokeNativeShellAndProjectIntegrations(t *testing.T) {
+	for _, method := range []string{"PATCH", "PUT"} {
+		t.Run(method, func(t *testing.T) {
+			f, origin, pair, lease := groupedNativeFixture(t)
+			path := "/api/pairings/" + pair
+			folder := t.TempDir()
+			object(t, f.req("PATCH", path, f.origin, "", "", map[string]any{"folders": []FolderGrant{{Path: folder, Write: true}}}, true), 200)
+			folderID := f.a.state.Pairings[pair].Folders[0].ID
+			globallyApproved := IntegrationGrant{ID: "mcp:global", Hash: secret()}
+			policy := NativePermissions{
+				WebAccess: true, ShellFolder: folderID, ShellNetwork: true,
+				Integrations: map[string][]IntegrationGrant{"claude": {
+					globallyApproved, {ID: "mcp:project", Hash: secret(), ProjectFolder: folderID},
+				}},
+			}
+			object(t, f.req("PATCH", path, f.origin, "", "", map[string]any{"nativePermissions": policy}, true), 200)
+			start := func(mode string) string {
+				return object(t, f.req("POST", "/v2/conversations", origin, pair, lease, map[string]string{"group": "ai.chat", "mode": mode}, false), 201)["id"].(string)
+			}
+			session, restricted := start("app-tools"), start("restricted")
+			job := object(t, f.req("POST", "/v2/conversations/"+session+"/turns", origin, pair, lease,
+				map[string]string{"prompt": "Continue", "idempotencyKey": "folder-revocation-turn"}, false), 202)["id"].(string)
+			if method == "PUT" {
+				path += "/permissions"
+			}
+			// Reusing the ID for a different folder cannot carry the shell grant over.
+			replacement := FolderGrant{ID: folderID, Path: t.TempDir(), Write: true}
+			object(t, f.req(method, path, f.origin, "", "", map[string]any{"folders": []FolderGrant{replacement}}, true), 200)
+			want := NativePermissions{WebAccess: true, Integrations: map[string][]IntegrationGrant{"claude": {globallyApproved}}}
+			if !f.a.state.Pairings[pair].NativePermissions.equal(want) {
+				t.Fatal("replacing the folder left native grants on the old project")
+			}
+			if f.a.state.Conversations[session].Status != "closed" || f.a.state.Conversations[restricted].Status != "open" {
+				t.Fatal("folder revocation closed the wrong sessions")
+			}
+			if findJob(&f.a.state, job).Status != "cancelled" {
+				t.Fatal("folder revocation left native work active")
+			}
+		})
+	}
+}
+
+func TestClaudeRemoteHeaderHelperRequiresLocalConsent(t *testing.T) {
+	f, _, pair, _ := groupedNativeFixture(t)
+	path := "/api/pairings/" + pair
+	settings := map[string]any{"type": "http", "url": "https://example.com/mcp", "headersHelper": "/fixture/helper"}
+	entry := makeNativeIntegration(defaultPrograms()["claude"], "owner", "mcp", "remote", "Remote", settings)
+	if !entry.entry.Local {
+		t.Fatal("header helpers run a local program")
+	}
+	previous := entry.entry.IntegrationGrant
+	previous.Local = false
+	if _, err := selectedIntegrations([]IntegrationGrant{previous}, []nativeIntegrationConfig{entry}); err == nil {
+		t.Fatal("an older grant bypassed the execution confirmation")
+	}
+	policy := NativePermissions{Integrations: map[string][]IntegrationGrant{"claude": {entry.entry.IntegrationGrant}}}
+	body := map[string]any{"nativePermissions": policy}
+	denied := object(t, f.req("PATCH", path, f.origin, "", "", body, true), 400)
+	if denied["error"].(map[string]any)["code"] != "native_local_consent_required" {
+		t.Fatal("an unconfirmed header helper was accepted", denied)
+	}
+	body["nativeLocalProgramsAccepted"] = true
+	object(t, f.req("PATCH", path, f.origin, "", "", body, true), 200)
+}
+
+func TestCodexShellEnvironmentVerifiesMergedPolicy(t *testing.T) {
+	t.Setenv("PATH", "/wdc/fixture/path")
+	t.Setenv("WDC_TEST_TOKEN", "outside the allowlist")
+	t.Setenv("CODEX_HOME", "/wdc/fixture/profile")
+	config := map[string]any{}
+	configureCodexShellEnvironment(config)
+	expected := config["shell_environment_policy"].(map[string]any)
+	if expected["set"].(map[string]any)["WDC_TEST_TOKEN"] != nil ||
+		expected["set"].(map[string]any)["CODEX_HOME"] != nil {
+		t.Fatal("the subprocess policy included private environment variables")
+	}
+	for _, test := range []struct {
+		name   string
+		change func(map[string]any, map[string]any)
+		allow  bool
+	}{
+		{"inherited token stays filtered", func(policy, _ map[string]any) { policy["set"].(map[string]any)["WDC_TEST_TOKEN"] = "profile fixture" }, true},
+		{"inherited include can expose a token", func(policy, _ map[string]any) { policy["filters"].(map[string]any)["wdc_*"] = "include" }, false},
+		{"profile overrides an allowed value", func(policy, _ map[string]any) { policy["set"].(map[string]any)["PATH"] = "profile fixture" }, false},
+		{"legacy filter enables extra values", func(policy, _ map[string]any) { policy["include_only"] = []string{"*"} }, false},
+		{"login shell can load a user profile", func(_, effective map[string]any) { effective["allow_login_shell"] = true }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy := maps.Clone(expected)
+			policy["filters"] = maps.Clone(expected["filters"].(map[string]any))
+			policy["set"] = maps.Clone(expected["set"].(map[string]any))
+			effective := map[string]any{"shell_environment_policy": policy, "allow_login_shell": false}
+			test.change(policy, effective)
+			raw, _ := json.Marshal(effective)
+			var read map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &read); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyCodexShellEnvironment(read, expected); (err == nil) != test.allow {
+				t.Fatalf("unexpected policy validation: %v", err)
+			}
+		})
+	}
+}
+
+func TestClaudeMCPDiscoveryPreservesProjectScopeAndPrecedence(t *testing.T) {
+	f := setup(t)
+	program := defaultPrograms()["claude"]
+	program.ProfileDir = t.TempDir()
+	folders, err := f.a.prepareFolderGrants([]FolderGrant{{Path: t.TempDir(), Write: true}, {Path: t.TempDir(), Write: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := folders[0], folders[1]
+	server := func(source string) map[string]any {
+		return map[string]any{"type": "http", "url": "https://example.test/" + source}
+	}
+	writeConfig := func(path string, config any) {
+		t.Helper()
+		raw, _ := json.Marshal(config)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(filepath.Join(program.ProfileDir, ".claude.json"), map[string]any{
+		"mcpServers": map[string]any{"shared": server("user"), "global": server("global")},
+		"projects": map[string]any{
+			a.Path: map[string]any{"mcpServers": map[string]any{"shared": server("local"), "local-only": server("local-only")}},
+			b.Path: map[string]any{"mcpServers": map[string]any{"shared": server("local")}},
+		},
+	})
+	writeConfig(filepath.Join(a.Path, ".mcp.json"), map[string]any{"mcpServers": map[string]any{"shared": server("project"), "project-only": server("project-only")}})
+	auth := claudeAuth{Email: "fixture@example.test", OrgID: "fixture", ConfigDirectory: program.ProfileDir}
+	discover := func(project FolderGrant) map[string]nativeIntegrationConfig {
+		t.Helper()
+		entries, err := f.a.claudeIntegrations(t.Context(), program, auth, "", "", project, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := map[string]nativeIntegrationConfig{}
+		for _, entry := range entries {
+			result[entry.entry.ID] = entry
+		}
+		return result
+	}
+	withA := discover(a)
+	if len(withA) != 4 || withA["mcp:shared"].entry.Scope != "local" ||
+		withA["mcp:shared"].config["url"] != server("local")["url"] ||
+		withA["mcp:project-only"].entry.ProjectFolder != a.ID ||
+		withA["mcp:local-only"].entry.ProjectFolder != a.ID ||
+		withA["mcp:global"].entry.ProjectFolder != "" {
+		t.Fatal("the selected project did not produce the expected scoped inventory")
+	}
+	for _, project := range []FolderGrant{b, {}} {
+		entries := discover(project)
+		if entries["mcp:shared"].entry.Hash == withA["mcp:shared"].entry.Hash || entries["mcp:project-only"].entry.ID != "" {
+			t.Fatal("a project grant followed a different coding folder")
+		}
 	}
 }

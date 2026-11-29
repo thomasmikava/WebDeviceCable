@@ -390,6 +390,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 	args := claudeArgs(target, id)
 	adapter := len(definitions) > 0
 	extended := adapter || access.web || access.folder != "" || len(access.integrations) > 0
+	workdir := dir
 	if extended {
 		servers := map[string]any{}
 		if adapter {
@@ -406,7 +407,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 			for _, grant := range access.integrations {
 				hasConnector = hasConnector || strings.HasPrefix(grant.ID, "connector:")
 			}
-			available, e := claudeIntegrations(ctx, program, account, path, dir, hasConnector)
+			available, e := a.claudeIntegrations(ctx, program, account, path, dir, access.project, hasConnector)
 			if e != nil {
 				failRun(e)
 				return
@@ -433,6 +434,12 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 				}
 				if kind == "mcp" {
 					servers[name] = item.config
+					if item.entry.ProjectFolder != "" {
+						// Explicit MCP configs use the CLI's working directory for
+						// relative commands and header helpers. Restricted mode and
+						// the strict config still exclude inherited project settings.
+						workdir = access.project.Path
+					}
 				}
 			}
 		}
@@ -444,7 +451,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 		}
 		args = claudeAccessArgs(args, configPath, dir, access, adapter)
 	}
-	process, err := startNativeProcess(ctx, path, dir, args, conversationStderr{c})
+	process, err := startNativeProcess(ctx, path, workdir, args, conversationStderr{c})
 	if err != nil {
 		failRun(err)
 		return
@@ -547,7 +554,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 				return
 			}
 			if event.Type == "system" && event.Subtype == "init" {
-				if initialized || event.Session != id || !(!extended && event.isolated(dir, version) || extended && event.isolatedAccess(dir, version, definitions, access)) {
+				if initialized || event.Session != id || !(!extended && event.isolated(workdir, version) || extended && event.isolatedAccess(workdir, version, definitions, access)) {
 					if active != nil {
 						names := []string{}
 						if event.Tools != nil {

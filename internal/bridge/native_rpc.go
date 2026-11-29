@@ -346,6 +346,7 @@ func configureCodexAccess(config map[string]any, access nativeAccess) {
 	}
 	if access.folder != "" {
 		features["shell_tool"] = true
+		configureCodexShellEnvironment(config)
 		profile := config["permissions"].(map[string]any)["wdc"].(map[string]any)
 		profile["filesystem"].(map[string]any)[access.folder] = "write"
 		if access.network {
@@ -550,6 +551,11 @@ func readCodexControls(ctx context.Context, rpc *nativeRPC, config map[string]an
 	for key, wanted := range config["features"].(map[string]any) {
 		if effectiveFeatures[key] != wanted {
 			return nil, fmt.Errorf("native feature policy could not verify %s", key)
+		}
+	}
+	if expected, ok := config["shell_environment_policy"].(map[string]any); ok {
+		if err := verifyCodexShellEnvironment(read.Config, expected); err != nil {
+			return nil, err
 		}
 	}
 	var permissionProfiles map[string]struct {

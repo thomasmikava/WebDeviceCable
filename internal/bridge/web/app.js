@@ -1253,7 +1253,7 @@ function nativePermissionDraft(pair, folders, onChange) {
   const program=el('select',{'aria-label':'AI program for integrations','data-permission-edit':''},el('option',{value:''},'Choose an AI program'),
     ...programs.map(item=>el('option',{value:item.id},item.name)));
   const list=el('div',{class:'access-list'}),status=el('small',{role:'status',class:'field-hint'});
-  let folderID=initial.shellFolder??'',generation=0;
+  let folderID=initial.shellFolder??'',generation=0,shownProject='';
   web.checked=!!initial.webAccess;network.checked=!!initial.shellNetwork;
   const folderChoice=()=>{
     const editable=folders.filter(item=>item.write&&item.id);
@@ -1264,18 +1264,24 @@ function nativePermissionDraft(pair, folders, onChange) {
   const refresh=()=>{
     folderChoice();
     networkRow.hidden=!folder.value;
+    if(program.value&&shownProject!==folder.value)void program.onchange();
   };
   web.onchange=network.onchange=onChange;
   folder.onchange=()=>{folderID=folder.value;if(!folderID)network.checked=false;refresh();onChange();};
   const read=()=>{
-    const integrations=Object.fromEntries(Object.entries(selected).filter(([,grants])=>grants.length).sort(([a],[b])=>a.localeCompare(b)).map(([id,grants])=>[id,[...grants].sort((a,b)=>a.id.localeCompare(b.id))]));
+    const integrations=Object.fromEntries(Object.entries(selected)
+      .map(([id,grants])=>[id,grants.filter(grant=>!grant.projectFolder||grant.projectFolder===folder.value)])
+      .filter(([,grants])=>grants.length).sort(([a],[b])=>a.localeCompare(b))
+      .map(([id,grants])=>[id,grants.sort((a,b)=>a.id.localeCompare(b.id))]));
     return {webAccess:web.checked,shellFolder:folder.value,shellNetwork:!!folder.value&&network.checked,integrations};
   };
   const draw=(id,items)=>{
-    const current=selected[id]??[];
-    const checked=(entry)=>current.some(grant=>grant.id===entry.id&&grant.hash===entry.hash);
+    const current=(selected[id]??[]).filter(grant=>!grant.projectFolder||grant.projectFolder===folder.value);
+    const sameGrant=(grant,entry)=>grant.id===entry.id&&grant.hash===entry.hash&&!!grant.local===!!entry.local&&grant.projectFolder===entry.projectFolder;
+    const checked=(entry)=>current.some(grant=>sameGrant(grant,entry));
+    const grantFor=({id,hash,local,projectFolder})=>({id,hash,...(local?{local:true}:{}),...(projectFolder?{projectFolder}:{})});
     const set=grants=>{selected[id]=grants;draw(id,items);onChange();};
-    const pick=items.map(({id,hash,local})=>({id,hash,...(local?{local:true}:{})}));
+    const pick=items.map(grantFor);
     const all=el('button',{type:'button',class:'button secondary','data-permission-edit':'',onclick:()=>set(pick)},'Select all listed');
     all.hidden=!items.length;
     const clear=el('button',{type:'button',class:'button secondary','data-permission-edit':'',onclick:()=>set([])},'Clear selection');
@@ -1283,21 +1289,27 @@ function nativePermissionDraft(pair, folders, onChange) {
     list.replaceChildren(el('div',{class:'actions'},all,clear),...items.map(entry=>{
       const input=el('input',{type:'checkbox','aria-label':entry.name,'data-permission-edit':''});
       input.checked=checked(entry);
-      input.onchange=()=>set([...current.filter(grant=>grant.id!==entry.id),...(input.checked?[{id:entry.id,hash:entry.hash,...(entry.local?{local:true}:{})}]:[])]);
-      return el('label',{class:'check-line'},input,el('span',{},entry.name,el('small',{},entry.local?'Runs an installed local program with your account access':entry.kind==='connector'?'Connected account':'MCP server')));
+      input.onchange=()=>set([...current.filter(grant=>grant.id!==entry.id),...(input.checked?[grantFor(entry)]:[])]);
+      const scope=entry.scope==='local'?'Project-local MCP server':entry.scope==='project'?'Project MCP server':entry.kind==='connector'?'Connected account':'MCP server';
+      const local=entry.local?' · Runs a local program with your account access':'';
+      return el('label',{class:'check-line'},input,el('span',{},entry.name,el('small',{},scope+local)));
     }));
-    const stale=current.filter(grant=>!items.some(entry=>entry.id===grant.id&&entry.hash===grant.hash));
+    const stale=current.filter(grant=>!items.some(entry=>sameGrant(grant,entry)));
     if(stale.length)list.append(el('small',{class:'field-hint'},'Some saved integrations changed or are unavailable. Select their current entries or clear the selection.'));
   };
   program.onchange=async()=>{
     const id=program.value,check=++generation;
+    shownProject=folder.value;
     list.replaceChildren();
     status.textContent=id?'Checking installed integrations…':'';
     if(!id)return;
     try{
-      const result=await api(`/pairings/${pair.id}/native-integrations?program=${encodeURIComponent(id)}`,{signal:AbortSignal.timeout(15000)});
+      const folderSaved=(pair.folders??[]).some(item=>item.id===shownProject&&item.write);
+      const projectPending=!!shownProject&&!folderSaved&&programs.some(item=>item.id===id&&item.type==='claude');
+      const query=new URLSearchParams({program:id,folder:folderSaved?shownProject:''});
+      const result=await api(`/pairings/${pair.id}/native-integrations?${query}`,{signal:AbortSignal.timeout(15000)});
       if(generation!==check)return;
-      status.textContent=result.integrations.length?'Allow these integrations when this connection uses the selected program.':'No configured integrations were found.';
+      status.textContent=projectPending?'Save edit access to the coding folder to list its project MCP servers.':result.integrations.length?'Allow these integrations when this connection uses the selected program.':'No configured integrations were found.';
       draw(id,result.integrations);
     }catch(error){
       if(generation!==check)return;

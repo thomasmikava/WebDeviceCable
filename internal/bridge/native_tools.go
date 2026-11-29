@@ -194,8 +194,8 @@ func claudeAccessArgs(base []string, config, dir string, access nativeAccess, ad
 		if access.network {
 			allowedDomains = []string{"*"}
 		}
-		// Keep the workspace outside the provider's working directory so that
-		// repository settings and hooks never participate in session startup.
+		// Restricted settings are explicit even when a reviewed project MCP
+		// server needs the coding folder as its working directory.
 		settings["sandbox"] = map[string]any{
 			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
 			"autoAllowBashIfSandboxed": true,
