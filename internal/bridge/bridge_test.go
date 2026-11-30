@@ -477,4 +477,5 @@ func ExampleCapabilities() {
 	// Output:
 	// codex execution=false
 	// claude execution=false
+	// opencode execution=false
 }

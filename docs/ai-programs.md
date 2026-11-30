@@ -1,8 +1,7 @@
 # AI programs
 
 Settings → **AI programs** lists the installations available on this computer.
-First run creates one automatically detected Codex entry and one Claude Code
-entry. **Add AI program** creates another named entry, such as Work Codex,
+The default Codex, Claude Code and OpenCode entries detect local installations. **Add AI program** creates another named entry, such as Work Codex,
 Personal Claude or Local Qwen. Commands remain in their separate Commands area.
 
 ## Installations and profiles
@@ -13,7 +12,7 @@ Connections → **Program settings** selects an entry for the application's
 default, any workflow, or any stage. Model and reasoning settings inherit
 independently, using that entry's checked model catalog.
 
-For Codex and Claude Code, an empty executable uses automatic detection. Set an
+For built-in programs, an empty executable uses automatic detection. Set an
 absolute executable path to select another installation. Native integrations
 manage their own safety arguments; additional arguments are available only for
 Custom integrations. An optional absolute profile directory sets `CODEX_HOME`
@@ -39,7 +38,7 @@ identity when supplied. Sign-in and native safety checks are per entry. A missin
 installation or unsupported capability produces a blocking error; WDC never
 chooses another program or account automatically.
 
-The default Codex and Claude entries are editable. **Reset to automatic
+The default entries are editable. **Reset to automatic
 detection** clears executable/profile overrides when saved. Removing a used
 entry lists affected connections and selections. Reassign them first or confirm
 that they should remain unavailable. Removed default entries can be restored
@@ -48,8 +47,8 @@ explicitly in Settings; this preserves their original compatibility IDs.
 ## Account and conversation boundaries
 
 Existing `codex` and `claude` selections and account bindings migrate unchanged.
-New entries use generated IDs. Each connection pins accounts separately by
-program ID. Switching accounts requires disconnecting and reconnecting affected
+New entries use generated IDs. Codex and Claude Code accounts are pinned separately by program ID for each
+connection. Switching accounts requires disconnecting and reconnecting affected
 applications; editing a name, route or profile never clears account approval.
 
 Changing an entry's executable, arguments, integration type or profile ends its
@@ -64,6 +63,38 @@ and `billing: program_defined`; WDC does not claim a native subscription or inve
 a provider/model/usage. Local sharing choices apply to program names and IDs.
 Executable paths, profiles, diagnostic account identities and grants stay local.
 
+## OpenCode
+
+1. Install [OpenCode](https://opencode.ai/docs/) 1.19 or later in the 1.x series,
+   or use OpenCode 2.x. Configure a model provider in OpenCode and verify that
+   `opencode run` works on this computer. WDC checks the CLI version without
+   checking the provider account or starting inference.
+2. In **Connections → Access → Program access**, allow **OpenCode** for the
+   app. This grant lets OpenCode run with your OS account’s file and network
+   permissions. WDC asks for per-request approval according to the connection’s
+   usual approval setting.
+3. In **Programs and models**, choose **OpenCode** for the connection or one of
+   its workflows. The app may also explicitly request the built-in
+   `provider: "opencode"` after the grant is saved.
+
+An optional profile directory sets `OPENCODE_CONFIG_DIR`. OpenCode uses its
+own model, reasoning, provider sign-in and billing. It reads its existing
+configuration and credentials itself. Options or credentials that are present
+only in a terminal command’s environment may be unavailable to the desktop app.
+
+The integration accepts text and readable document attachments, streams assistant
+text, and continues turns within a WDC conversation. It starts in a private
+working directory and uses the tools that OpenCode allows in non-interactive
+runs, including configured MCP servers and plugins. OpenCode permissions apply
+to web access, shell and MCP. The WDC web, coding folder, and per-integration
+toggles apply to Codex and Claude Code. OpenCode does not use WDC app tools,
+workspace mode, JSON schemas, or image inputs or generation.
+
+OpenCode can retain sessions in its own history. WDC archives OpenCode 2.x
+sessions and starts them with a private server. Revoking the program grant ends
+active WDC requests and conversations. SDK results report
+`billing: "program_defined"` for OpenCode.
+
 ## Custom interface: `wdc-ai-jsonl-v1`
 
 Custom executables must implement this interface directly or through a wrapper.
@@ -77,8 +108,7 @@ before dispatch when the descriptor omits that declaration, and support is
 checked again before every turn. JSON output schemas, image generation and app
 tools remain unsupported and are rejected before dispatch.
 
-Each connection must grant the **current configuration** in **Custom AI program
-access**, accepting the same OS account file/network permissions used by
+Each connection must grant the **current configuration** in **Program access**, accepting the same OS account file/network permissions used by
 Commands. Editing executable, arguments, type or profile invalidates that grant.
 The harness has the user's filesystem and network permissions: capabilities are
 feature declarations, not sandbox guarantees. Do not register an untrusted

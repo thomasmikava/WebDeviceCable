@@ -1,17 +1,17 @@
 # WebDeviceCable
 
-Connect your apps to the Codex or Claude Code client installed on your computer, using your own native sign-in.
+Connect your apps to Codex, Claude Code or OpenCode using the client installed on your computer.
 
-WDC runs on **macOS, Windows and Linux**. It supports streaming text, structured JSON, continuing conversations, files and app tools. Codex also supports image generation and editing. Provider subscription limits still apply.
+WDC runs on **macOS, Windows and Linux**. It supports streaming text, structured JSON, continuing conversations, files and app tools. Codex also supports image generation and editing. OpenCode uses its configured model provider, billing and tool permissions.
 
 [Website](https://thomasmikava.github.io/WebDeviceCable/) · [Download WDC](https://github.com/thomasmikava/WebDeviceCable/releases) · [Installation instructions](INSTALL.md) · [Testing checklist](docs/testing.md)
 
 ## Run
 
-1. Install and sign in to the official **Codex** or **Claude Code** client.
+1. Install and configure **Codex**, **Claude Code** or **OpenCode**.
 2. Install WDC and open it from Applications, the Start menu or your Linux applications menu. No Node.js or Python is needed.
 3. In a supported app, click **Connect to WebDeviceCable**.
-4. Approve the connection in WDC and choose the program/model that app may use. If launching fails, use invitation pairing instead.
+4. Approve the connection in WDC and choose its program. For OpenCode, first grant it access in the connection’s permissions. If launching fails, use invitation pairing instead.
 
 WDC stays in your menu bar or system tray. Closing its control panel keeps it running; **Quit WebDeviceCable** stops it. Settings → **Run test** checks the connection without calling an AI model.
 

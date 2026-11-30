@@ -143,7 +143,7 @@ func (a *App) validateNativePermissions(p NativePermissions, folders []FolderGra
 	}
 	for id, grants := range p.Integrations {
 		program, exists := a.program(id)
-		if !exists || program.Type == "custom" || len(grants) > 128 {
+		if !exists || program.usesOSAccount() || len(grants) > 128 {
 			return fail(400, "invalid_native_permissions", "Choose integrations for an installed native program.")
 		}
 		seen := map[string]bool{}

@@ -1,7 +1,7 @@
 package bridge
 
 // AI program identities are local configuration, never supplied by a website.
-// The original provider IDs remain the two automatically detected defaults.
+// Built-in program IDs are stable and use automatic executable detection.
 import (
 	"context"
 	"encoding/json"
@@ -25,8 +25,9 @@ type AIProgram struct {
 
 func defaultPrograms() map[string]AIProgram {
 	return map[string]AIProgram{
-		"codex":  {ID: "codex", Name: "Codex", Type: "codex"},
-		"claude": {ID: "claude", Name: "Claude Code", Type: "claude"},
+		"codex":    {ID: "codex", Name: "Codex", Type: "codex"},
+		"claude":   {ID: "claude", Name: "Claude Code", Type: "claude"},
+		"opencode": {ID: "opencode", Name: "OpenCode", Type: "opencode"},
 	}
 }
 func (a *App) program(id string) (AIProgram, bool) {
@@ -56,6 +57,20 @@ func (a *App) programHashes() map[string]string {
 	}
 	return out
 }
+
+const programGrantMessage = "Allow this AI program to run with your OS account in this connection's Program access settings."
+
+func (p AIProgram) usesOSAccount() bool {
+	return p.Type == "custom" || p.Type == "opencode"
+}
+
+func (p AIProgram) checkGrant(pair *Pairing) error {
+	if p.usesOSAccount() && pair.ProgramGrants[p.ID] != p.hash() {
+		return fail(403, "program_not_granted", programGrantMessage)
+	}
+	return nil
+}
+
 func (a *App) checkProgramRequest(p *Pairing, plan *ExecutionPlan, request JobRequest) error {
 	program, ok := a.program(plan.Provider)
 	if !ok {
@@ -64,11 +79,14 @@ func (a *App) checkProgramRequest(p *Pairing, plan *ExecutionPlan, request JobRe
 	if plan.ProgramHash != "" && plan.ProgramHash != program.hash() {
 		return fail(409, "program_changed", "This AI program changed. Start a new conversation.")
 	}
+	if err := program.checkGrant(p); err != nil {
+		return err
+	}
+	if program.Type == "opencode" {
+		return checkOpenCodeRequest(plan, request)
+	}
 	if program.Type != "custom" {
 		return nil
-	}
-	if p.ProgramGrants[program.ID] != program.hash() {
-		return fail(403, "program_not_granted", "Grant this custom AI program OS account permissions in this connection's Program access settings.")
 	}
 	if request.Mode == "app-tools" || request.Mode == "workspace" || len(request.OutputSchema) > 0 || plan.Kind != "text" {
 		return fail(400, "unsupported_feature", "This custom integration supports text only. Structured output, image generation and app tools are unavailable.")
@@ -127,10 +145,10 @@ func (p AIProgram) path() (string, error) {
 	return exec.LookPath(p.Executable)
 }
 func validateProgram(p AIProgram) error {
-	if !actionID.MatchString(p.ID) || p.ID == "connection-test" || (p.Type != "codex" && p.Type != "claude" && p.Type != "custom") {
+	if !actionID.MatchString(p.ID) || p.ID == "connection-test" || (p.Type != "codex" && p.Type != "claude" && p.Type != "opencode" && p.Type != "custom") {
 		return fail(400, "invalid_program", "Choose a supported AI integration.")
 	}
-	if (p.ID == "codex" || p.ID == "claude") && p.Type != p.ID {
+	if _, builtIn := defaultPrograms()[p.ID]; builtIn && p.Type != p.ID {
 		return fail(400, "invalid_program", "Default integrations keep their original type.")
 	}
 	if strings.TrimSpace(p.Name) == "" || len(p.Name) > 100 || !utf8.ValidString(p.Name) || strings.ContainsAny(p.Name, "\x00\r\n") {
@@ -170,6 +188,9 @@ func contextProgram(ctx context.Context) AIProgram {
 	return p
 }
 func programEnv(p AIProgram) []string {
+	if p.Type == "opencode" {
+		return openCodeEnv(p.ProfileDir)
+	}
 	env := clientEnv()
 	if p.Type == "custom" {
 		env = commandEnv()
@@ -209,6 +230,7 @@ func (a *App) programForJob(jobID string) (AIProgram, error) {
 func (a *App) invalidateProgram(s *State, id, code string) {
 	for _, p := range s.Pairings {
 		delete(p.NativePermissions.Integrations, id)
+		delete(p.ProgramGrants, id)
 	}
 	for _, c := range s.Conversations {
 		if c.Plan != nil && c.Plan.Provider == id && c.Status == "open" {
@@ -245,7 +267,7 @@ func (a *App) programUses(id string) []ProgramUse {
 				use.Selections = append(use.Selections, group)
 			}
 		}
-		if len(use.Selections) == 0 && p.NativeAccounts[id] != "" {
+		if len(use.Selections) == 0 && (p.NativeAccounts[id] != "" || p.ProgramGrants[id] != "") {
 			use.Selections = append(use.Selections, "Direct requests / previous execution")
 		}
 		if len(use.Selections) > 0 {
@@ -399,12 +421,12 @@ func (a *App) programRoutes(mux *http.ServeMux, control func(func(http.ResponseW
 			return err
 		}
 		if len(in.Programs) > 0 && !in.CommandPermissionsAccepted {
-			return fail(400, "command_consent_required", "Custom AI programs run with your OS account's file and network permissions. Explicit consent is required.")
+			return fail(400, "command_consent_required", "Selected AI programs run with your OS account's file and network permissions. Explicit consent is required.")
 		}
 		for id, hash := range in.Programs {
 			program, ok := a.program(id)
-			if !ok || program.Type != "custom" || program.hash() != hash {
-				return fail(409, "program_changed", "Review the current custom program before granting access.")
+			if !ok || !program.usesOSAccount() || program.hash() != hash {
+				return fail(409, "program_changed", "Review the current AI program before granting access.")
 			}
 		}
 		if err := a.update(func(s *State) error {
@@ -420,7 +442,7 @@ func (a *App) programRoutes(mux *http.ServeMux, control func(func(http.ResponseW
 			}
 			for _, j := range s.Jobs {
 				if j.PairingID == p.ID && changed(jobProvider(j)) && !terminal(j.Status) {
-					finish(j, "cancelled", "program_access_changed", "Custom program access changed.", a.now())
+					finish(j, "cancelled", "program_access_changed", "AI program access changed.", a.now())
 				}
 			}
 			return nil

@@ -80,7 +80,7 @@ func nativeOutputWithin(parent context.Context, budget time.Duration, path, dir 
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	var diagnostic cappedBuffer
-	if program.Type == "custom" {
+	if program.usesOSAccount() {
 		cmd.Stderr = &diagnostic
 	}
 	// Diagnostics use the same hidden, owned process path as native requests.
@@ -94,7 +94,7 @@ func nativeOutputWithin(parent context.Context, budget time.Duration, path, dir 
 }
 func CheckNative(dir string) []NativeStatus {
 	out := []NativeStatus{}
-	for _, id := range []string{"codex", "claude"} {
+	for _, id := range []string{"codex", "claude", "opencode"} {
 		out = append(out, checkProgram(dir, defaultPrograms()[id]))
 	}
 	return out
@@ -134,6 +134,10 @@ func checkProgram(dir string, p AIProgram) NativeStatus {
 		return s
 	}
 	raw, err := nativeOutputContext(ctx, path, dir, "--version")
+	if p.Type == "opencode" {
+		s.Version = openCodeVersion(raw)
+		return checkOpenCode(s, err)
+	}
 	if err == nil {
 		s.Version = nativeVersionPattern.FindString(raw)
 	}
@@ -258,8 +262,10 @@ func (a *App) capabilities(p *Pairing) []Capability {
 	result := []Capability{}
 	for _, program := range a.programList() {
 		cap := Capability{ID: program.ID, Name: program.Name, Integration: program.Type, Isolation: "native", Reason: "Check this AI program in Settings."}
-		if program.Type == "custom" {
+		if program.usesOSAccount() {
 			cap.Isolation = "os-account"
+		}
+		if program.Type == "custom" {
 			cap.NativeInterface = "WDC AI JSONL v1"
 			cap.Eligibility = "Explicit per-connection command permission required. No native isolation guarantee."
 		} else {
@@ -279,14 +285,14 @@ func (a *App) capabilities(p *Pairing) []Capability {
 			cap.Execution = status.Execution
 			cap.Reason = status.Detail
 			cap.Sessions = status.Sessions
-			if program.Type == "custom" && status.Files {
-				cap.ImageInput = true
+			if status.Files {
+				cap.ImageInput = program.Type == "custom"
 				cap.DocumentInput = true
 			}
 			if cap.Execution {
 				cap.Text = true
 				cap.Streaming = true
-				if program.Type != "custom" {
+				if !program.usesOSAccount() {
 					cap.JSON = true
 					cap.ImageInput = true
 					cap.DocumentInput = true
@@ -307,12 +313,11 @@ func (a *App) capabilities(p *Pairing) []Capability {
 			cap.Execution = false
 			cap.Reason = "AI program execution is disabled in config.yaml."
 		}
-		if p != nil && program.Type == "custom" && p.ProgramGrants[program.ID] != program.hash() {
-			cap.Execution = false
-			cap.Reason = "Grant this custom AI program OS account permissions in the connection's Program access settings."
-		}
-		if p != nil && program.Type != "custom" {
-			if err := nativeEligibility(p, program.ID); err != nil {
+		if p != nil {
+			if err := program.checkGrant(p); err != nil {
+				cap.Execution = false
+				cap.Reason = programGrantMessage
+			} else if err := nativeEligibility(p, program.ID); err != nil {
 				cap.Execution = false
 				cap.Reason = err.Error()
 			}

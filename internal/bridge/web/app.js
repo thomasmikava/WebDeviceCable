@@ -38,12 +38,13 @@ function programResolution(value){
   return target?.provider?`Global setting: ${targetLabel(target)} · ${target.model||'Program’s default model'} · ${target.reasoning?reasoningLabel(target.reasoning)+' reasoning':'Program’s default reasoning'}.`:'Choose a program in Programs and models after connecting.';
 }
 function initialConnectionProgram(){return globalProgram()?'':firstReadyProgram();}
-function firstReadyProgram(){return state?.providers.find(program=>program.execution && state.programs?.find(item=>item.id===program.id)?.type!=='custom')?.id??'';}
+const defaultProgramNames={codex:'Codex',claude:'Claude Code',opencode:'OpenCode'};
+function firstReadyProgram(){return state?.providers.find(program=>program.execution && program.isolation!=='os-account')?.id??'';}
 function fillDefaultPrograms(select,selected=initialConnectionProgram()){
   select.replaceChildren(el('option',{value:''},globalProgram()?`Same as global (${targetLabel(state.settings.default)})`:'Choose after connecting'),...state.providers.map(program=>{
-    const custom=state.programs?.find(item=>item.id===program.id)?.type==='custom';
-    const option=el('option',{value:program.id},`${program.name} · ${custom?'grant access after connecting':program.execution?'Ready':'Unavailable'}`);
-    option.disabled=custom;return option;
+    const needsAccess=program.isolation==='os-account';
+    const option=el('option',{value:program.id},`${program.name} · ${needsAccess?'grant access after connecting':program.execution?'Ready':'Unavailable'}`);
+    option.disabled=needsAccess;return option;
   }));select.value=selected;
   if(select.id==='invite-default-program')$('invite-program-help').textContent=programResolution(select.value);
 }
@@ -370,11 +371,12 @@ function providerMark(provider, small = false) {
   if(provider!=='codex' && provider!=='claude')return el('span',{class:`provider-mark${small?' small':''}`,'aria-hidden':'true'},icon('terminal'));
   return el('span',{class:`provider-mark${small ? ' small' : ''}`,'aria-hidden':'true'},el('img',{src:provider === 'claude' ? '/claude-icon.png' : '/chatgpt-icon.png',alt:'',width:'24',height:'24'}));
 }
-function nativeLabel(native) { return native?.execution ? 'Ready' : state.nativeChecking ? 'Checking…' : native?.installed ? 'Unavailable' : native ? 'Not installed' : 'Not checked'; }
+function nativeLabel(native) { if(native?.authentication==='managed_by_program')return 'CLI detected';return native?.execution ? 'Ready' : state.nativeChecking ? 'Checking…' : native?.installed ? 'Unavailable' : native ? 'Not installed' : 'Not checked'; }
 function clientRow(provider, native) {
   let hint = native ? native.installed ? native.version ? `Installed · ${native.version}` : 'Installed' : 'Not installed' : state.nativeChecking ? 'Checking installed client…' : 'Not checked';
   if (native?.authentication === 'native_subscription') hint = 'Signed in with your subscription';
   if (native?.authentication === 'not_signed_in_or_unavailable' && (provider.integration === 'codex' || provider.id === 'codex')) hint = 'Sign in using the installed client';
+  if (native?.authentication === 'managed_by_program') hint = 'Model and sign-in managed by OpenCode';
   if (native?.authentication === 'api_key_not_allowed') hint = 'API sign-in is not supported';
   return el('div',{class:'client-row'},providerMark(provider.id),el('div',{class:'client-info'},el('strong',{},provider.name),el('small',{},hint)),el('span',{class:`client-status ${native?.execution ? 'ready' : ''}`},nativeLabel(native)));
 }
@@ -425,9 +427,10 @@ function appRow(pair) {
   // Until the first program check reports this program, its availability is unknown, not unavailable.
   const checking=!!target?.provider && programPending(target.provider);
   const unavailable=!checking && target?.provider && !(state.providersByPairing?.[pair.id] ?? state.providers).some(provider=>provider.id===target.provider && provider.execution);
+  const needsProgramGrant=target?.provider && programUsesOSAccount(target.provider) && !hasProgramGrant(pair,target.provider);
   const commandMissing=target?.action && !state.commands.some(command=>command.id===target.action && command.hash===pair.actions?.[command.id]);
   const programValue=target ? [targetLabel(target),target.provider&&target.reasoning?reasoningLabel(target.reasoning):''].filter(Boolean).join(' · ') : overrides.length ? 'Set per workflow' : 'Choose a program';
-  const programDetail=checking?'Checking…':unavailable?'Unavailable for this app':commandMissing?'Review command access':setupNeeded?'Needed before requests can run':overrides.length?`${overrides.length} workflow${overrides.length===1?'':'s'} customized`:pair.routing?.default?'Custom for this app':'Same as global';
+  const programDetail=checking?'Checking…':needsProgramGrant?'Review Program access':unavailable?'Unavailable for this app':commandMissing?'Review command access':setupNeeded?'Needed before requests can run':overrides.length?`${overrides.length} workflow${overrides.length===1?'':'s'} customized`:pair.routing?.default?'Custom for this app':'Same as global';
   const program=connectionTile('AI program','Programs and models',`Programs and models for ${pair.name}`,programValue,programDetail,()=>openRouting(pair),{attention:setupNeeded||unavailable||commandMissing,mark:target?.provider?providerMark(target.provider,true):target?.action?icon('terminal'):null});
   const accessDetail=accessSummary(pair.files,pair.nativePermissions,folderCount,granted);
   const access=connectionTile('Access','Access',`Access for ${pair.name}`,pair.automatic?'Runs automatically':'Asks each time',grants!==granted?`Review command access · ${accessDetail}`:accessDetail,()=>openAppPermissions(pair),{attention:grants!==granted});
@@ -531,14 +534,15 @@ function render() {
     const program=state.programs?.find(item=>item.id===p.id) ?? {id:p.id,name:p.name,type:p.id};
     const native=state.native?.find(item=>item.id===p.id);
     return el('article',{class:'provider-item settings-card','data-key':p.id,tabindex:'-1'},clientRow(p,native),
-      el('p',{class:'program-summary'},`${({codex:'Codex',claude:'Claude Code',custom:'Custom WDC interface'})[program.type] ?? program.type} · ${program.executable || 'Automatically detected'}${program.profileDir ? ' · '+program.profileDir : ' · Default profile'}`),
+      el('p',{class:'program-summary'},`${({...defaultProgramNames,custom:'Custom WDC interface'})[program.type] ?? program.type} · ${program.executable || 'Automatically detected'}${program.profileDir ? ' · '+program.profileDir : ' · Default profile'}`),
       el('div',{class:'actions'},button('Check connection',()=>api(`/programs/${p.id}/check`,{method:'POST'})),button('Edit',()=>openAIProgram(program))),
       el('details',{class:'provider-details','data-provider':p.id,...(openProviders.has(p.id)?{open:''}:{})},disclosure(p.execution?'Connection details':'Availability details'),
         el('div',{class:'detail-body'},el('p',{},native?.detail || p.reason),el('p',{},`Version: ${native?.version || 'Not reported'} · Account: ${native?.account || 'Not reported'}`),
           program.type==='custom'?el('p',{},`Text and streaming${native?.sessions?', continuing conversations':''}. ${native?.files?'Accepts supplied files when the connection allows files.':'This harness does not declare file support.'} Structured output, image generation and app tools are unavailable. Runs with OS account permissions.`):null,
+          program.type==='opencode'?el('p',{},'Uses your configured OpenCode provider and tools. To use it from an app, first allow it in that connection’s Program access. OpenCode may keep its own session history.'):null,
           p.source?el('a',{href:p.source,target:'_blank',rel:'noreferrer','data-action':'documentation'},'Official documentation',icon('external')):el('a',{href:'https://github.com/thomasmikava/WebDeviceCable/blob/main/docs/ai-programs.md',target:'_blank',rel:'noreferrer'},'WDC custom interface documentation'))));
   }));
-  $('restore-ai-defaults').replaceChildren(...['codex','claude'].filter(id=>!state.programs?.some(p=>p.id===id)).map(id=>button(`Restore default ${id==='codex'?'Codex':'Claude Code'}`,async()=>{
+  $('restore-ai-defaults').replaceChildren(...Object.keys(defaultProgramNames).filter(id=>!state.programs?.some(p=>p.id===id)).map(id=>button(`Restore default ${defaultProgramNames[id]}`,async()=>{
     if(!await confirmAction('Restore automatic detection?','Connections that selected this default ID will use the restored entry. Their existing account bindings still require reconnection if the sign-in changed.','Restore default'))return;
     await api(`/program-defaults/${id}`,{method:'POST'});await api(`/programs/${id}/check`,{method:'POST'});
   })));
@@ -832,16 +836,16 @@ function openAIProgram(program){
   $('ai-program-title').textContent=program?'Edit AI program':'Add AI program';
   for(const key of ['name','type','executable','profileDir'])form.elements.namedItem(key).value=program?.[key] ?? (key==='type'?'codex':'');
   form.elements.namedItem('arguments').value=(program?.arguments ?? []).join('\n');
-  form.elements.namedItem('type').disabled=!!program && ['codex','claude'].includes(program.id);
-  $('reset-ai-program').hidden=!program || !['codex','claude'].includes(program.id);
+  form.elements.namedItem('type').disabled=!!program && Object.hasOwn(defaultProgramNames,program.id);
+  $('reset-ai-program').hidden=!program || !Object.hasOwn(defaultProgramNames,program.id);
   $('remove-ai-program').hidden=!program;
   updateProgramEditor();$('ai-program-dialog').showModal();
 }
 function updateProgramEditor(){
-  const form=$('ai-program-form'),custom=form.elements.namedItem('type').value==='custom';
+  const form=$('ai-program-form'),type=form.elements.namedItem('type').value,custom=type==='custom';
   $('ai-program-args').hidden=!custom;$('ai-program-warning').hidden=!custom;
-  $('ai-program-executable-help').textContent=custom?'Choose a harness that implements the WDC JSONL interface. Arguments are passed directly, without a shell.':'Leave empty for automatic detection of Codex or Claude Code. Paths are used directly, without a shell.';
-  $('ai-program-profile-help').textContent=custom?'The profile path is passed as WDC_PROFILE_DIR. Your harness owns its configuration and sign-in.':'Codex uses CODEX_HOME; Claude Code uses CLAUDE_CONFIG_DIR. Sign in through that client’s own login flow. WDC never copies credentials.';
+  $('ai-program-executable-help').textContent=custom?'Choose a harness that implements the WDC JSONL interface. Arguments are passed directly, without a shell.':`Leave empty to detect ${defaultProgramNames[type]} automatically.`;
+  $('ai-program-profile-help').textContent=custom?'The profile path is passed as WDC_PROFILE_DIR. Your harness owns its configuration and sign-in.':`Sets ${({codex:'CODEX_HOME',claude:'CLAUDE_CONFIG_DIR',opencode:'OPENCODE_CONFIG_DIR'})[type]}. Sign in through ${defaultProgramNames[type]}.`;
   form.elements.namedItem('executable').required=custom;
   form.elements.namedItem('executable').placeholder=custom?'Path to a WDC-compatible harness':'Automatic detection';
 }
@@ -868,19 +872,21 @@ async function removeAIProgram(program){
   if(!await confirmAction(`Remove ${program.name}?`,detail+' Affected requests and conversations will end.',uses.length?'Remove and leave unavailable':'Remove program',true))return;
   await api(`/programs/${program.id}?leaveUnavailable=true`,{method:'DELETE'});return true;
 }
+function programUsesOSAccount(id){return state.providers.some(provider=>provider.id===id&&provider.isolation==='os-account');}
+function hasProgramGrant(pair,id){const hash=state.programHashes?.[id];return !!hash&&pair.programGrants?.[id]===hash;}
 function openProgramAccess(pair){
   programAccessPairID=pair.id;$('program-access-form').reset();
-  $('program-access-context').textContent=`${pair.name} · Choose custom AI programs this connection may execute. Codex and Claude native integrations do not need command grants.`;
-  $('program-access-list').replaceChildren(...(state.programs ?? []).filter(program=>program.type==='custom').map(program=>el('label',{class:'program-grant check-line'},
-    el('input',{type:'checkbox',value:program.id,...(pair.programGrants?.[program.id]===state.programHashes?.[program.id]?{checked:''}:{})}),
-    el('span',{},el('strong',{},program.name),el('small',{},[program.executable,...program.arguments ?? []].join(' ')),el('small',{},program.profileDir || 'Default profile')))));
+  $('program-access-context').textContent=`${pair.name} · Choose which AI programs this connection may run with your OS account.`;
+  $('program-access-list').replaceChildren(...(state.programs ?? []).filter(program=>programUsesOSAccount(program.id)).map(program=>el('label',{class:'program-grant check-line'},
+    el('input',{type:'checkbox',value:program.id,'data-program-hash':state.programHashes?.[program.id],...(hasProgramGrant(pair,program.id)?{checked:''}:{})}),
+    el('span',{},el('strong',{},program.name),el('small',{},[program.executable || 'Automatically detected',...program.arguments ?? []].join(' ')),el('small',{},program.profileDir || 'Default profile')))));
   $('program-access-dialog').showModal();
 }
 $('close-program-access').onclick=()=>$('program-access-dialog').close();
 $('program-access-form').onsubmit=action(async()=>{
-  const programs=Object.fromEntries([...$('program-access-list').querySelectorAll('input:checked')].map(input=>[input.value,state.programHashes[input.value]]));
+  const programs=Object.fromEntries([...$('program-access-list').querySelectorAll('input:checked')].map(input=>[input.value,input.dataset.programHash]));
   const accepted=$('program-access-form').elements.namedItem('consent').checked;
-  if(Object.keys(programs).length&&!accepted)throw new Error('Accept OS account permissions before granting custom programs.');
+  if(Object.keys(programs).length&&!accepted)throw new Error('Accept OS account permissions before granting these programs.');
   await api(`/pairings/${programAccessPairID}/program-grants`,{method:'PUT',body:JSON.stringify({programs,commandPermissionsAccepted:accepted})});
   await refresh();$('program-access-dialog').close();
 });
@@ -976,7 +982,8 @@ function refreshRoutingLabels(pair) {
     model.disabled=!!target.action || !target.provider || !!group && group.kind!=='ai';
     reasoning.disabled=model.disabled || !efforts.length && !reasoning.dataset.value && !canInherit;
     const commandOnly=!!group && group.kind!=='ai';
-    model.closest('label').hidden=reasoning.closest('label').hidden=commandOnly || !!target.action || !target.provider;
+    const openCode=state.programs?.find(program=>program.id===target.provider)?.type==='opencode';
+    model.closest('label').hidden=reasoning.closest('label').hidden=commandOnly || !!target.action || !target.provider || openCode;
     const parentName=group?.parentId?'Workflow default':'App default';
     if(group)row.querySelector('[data-field=target]').options[0].textContent=`${parentName} (${commandOnly?(inherited.action?targetLabel(inherited):'none chosen'):inherited.provider||inherited.action?targetLabel(inherited):'none chosen'})`;
     const source=readRoute(row);
@@ -1002,7 +1009,7 @@ function refreshRoutingLabels(pair) {
       const supported=group?.operation!=='image' || available.imageGeneration;
       option.disabled=!supported;option.textContent=available.name+(programPending(available.id)?' (checking…)':!supported?' (images unavailable)':available.execution?'':' (unavailable)');
     }
-    row.querySelector('.route-note').textContent=!commandOnly && target.provider && !provider ? 'This AI program was removed. Choose another program explicitly.' : commandRequired ? 'This workflow requires an allowed command. Choose one here or in its parent workflow.' : group?.operation==='image' && !imageCompatible ? 'This image stage requires Codex. Choose Codex here or in its workflow.' : group?.operation==='image' ? 'Model and reasoning configure the Codex turn. Its built-in image tool controls the image renderer.' : provider && !provider.execution ? provider.reason : target.provider && !efforts.length ? 'Reasoning options are not reported for this model; the program’s default applies.' : '';
+    row.querySelector('.route-note').textContent=!commandOnly && target.provider && !provider ? 'This AI program was removed. Choose another program explicitly.' : commandRequired ? 'This workflow requires an allowed command. Choose one here or in its parent workflow.' : group?.operation==='image' && !imageCompatible ? 'This image stage requires Codex. Choose Codex here or in its workflow.' : group?.operation==='image' ? 'Model and reasoning configure the Codex turn. Its built-in image tool controls the image renderer.' : provider && !provider.execution ? provider.reason : openCode ? 'Model and reasoning are set in OpenCode.' : target.provider && !efforts.length ? 'Reasoning options are not reported for this model; the program’s default applies.' : '';
   }
 }
 function programPending(id) { return state.nativeChecking && !state.native?.some(item=>item.id===id); }
@@ -1250,7 +1257,7 @@ function renderOwnerSettings(){
   const catalogHint=el('small',{id:'default-catalog-help',class:'field-hint'});
   const model=el('select',{'aria-label':'Global default model','aria-describedby':catalogHint.id}),reasoning=el('select',{'aria-label':'Global default reasoning','aria-describedby':catalogHint.id});
   function fillReasoning(){const models=state.native?.find(n=>n.id===provider.value)?.models??[],efforts=model.value?models.find(m=>m.model===model.value)?.supportedReasoningEfforts??[]:models.reduce((common,m)=>common===null?m.supportedReasoningEfforts??[]:common.filter(e=>m.supportedReasoningEfforts?.some(other=>other.reasoningEffort===e.reasoningEffort)),null)??[];const old=reasoning.value;reasoning.replaceChildren(el('option',{value:''},'Program’s default'),...efforts.map(e=>el('option',{value:e.reasoningEffort},reasoningLabel(e.reasoningEffort))));if(old&&!efforts.some(e=>e.reasoningEffort===old))reasoning.append(el('option',{value:old},reasoningLabel(old)));reasoning.value=old;reasoning.disabled=!provider.value||!efforts.length&&!old;}
-  function fillModels(){const models=state.native?.find(n=>n.id===provider.value)?.models??[],old=model.value;model.replaceChildren(el('option',{value:''},'Program’s default'),...models.map(m=>el('option',{value:m.model},m.displayName||m.model)));if(old&&!models.some(m=>m.model===old))model.append(el('option',{value:old},old));model.value=old;model.disabled=!provider.value||!models.length&&!old;catalogHint.textContent=!provider.value?'Choose a default program to set its model and reasoning.':!models.length?'This program has not reported model choices. Saved choices are kept; otherwise the program’s defaults apply.':'Model and reasoning choices come from the selected program.';fillReasoning();}
+  function fillModels(){const models=state.native?.find(n=>n.id===provider.value)?.models??[],old=model.value;model.replaceChildren(el('option',{value:''},'Program’s default'),...models.map(m=>el('option',{value:m.model},m.displayName||m.model)));if(old&&!models.some(m=>m.model===old))model.append(el('option',{value:old},old));model.value=old;model.disabled=!provider.value||!models.length&&!old;catalogHint.textContent=state.programs?.find(program=>program.id===provider.value)?.type==='opencode'?'Model and reasoning are set in OpenCode. Each connection needs a Program access grant.':!provider.value?'Choose a default program to set its model and reasoning.':!models.length?'This program has not reported model choices. Saved choices are kept; otherwise the program’s defaults apply.':'Model and reasoning choices come from the selected program.';fillReasoning();}
   fillModels();
   for(const [select,value]of [[model,o.default?.model],[reasoning,o.default?.reasoning]]){if(value&&![...select.options].some(option=>option.value===value))select.append(el('option',{value},value));select.value=value??'';if(select===model)fillReasoning();}
   fillModels();
@@ -1440,7 +1447,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
     }
   }
   const overview=el('fieldset',{class:'native-overview'},
-    switchRow(web,'Search the web and open public pages','Send search terms and public page addresses to the approved AI program.'),
+    switchRow(web,'Search the web and open public pages','Allow Codex and Claude Code to send search terms and public page addresses.'),
     el('div',{class:'owner-field native-shell-field'},el('label',{},'Run shell commands',selectWrap(shell)),shellHelp,shellFoldersLink),
     networkRow);
   const editor=el('fieldset',{class:'integration-controls'},
@@ -1659,7 +1666,7 @@ function openAppPermissions(pair,initialView='overview') {
   folderSummary.className='access-value';
   const integrationSummary=el('small',{class:'access-value',id:'integration-access-summary'});
   const folderAccess=navRow('Folder access','Folders on this computer the app can read or edit.',folderSummary,()=>showFolders(),{'aria-label':'Folder access'});
-  const integrationAccess=navRow('MCP servers and connectors','Choose which integrations this app can use.',integrationSummary,showIntegrations,
+  const integrationAccess=navRow('MCP servers and connectors','Choose integrations for Codex and Claude Code.',integrationSummary,showIntegrations,
     {'aria-label':'MCP servers and connectors','aria-describedby':integrationSummary.id});
   const useGlobal=el('button',{type:'button',class:'button secondary compact','data-permission-edit':'',onclick:()=>{history.reset();overrides.reset();}},'Reset all to global');
   // One row per setting: what it is on the left, its control on the right,
@@ -1704,7 +1711,7 @@ function openAppPermissions(pair,initialView='overview') {
   const accessRow=(title,description,value,editor,id)=>navRow(title,description,el('span',{class:'access-value'},value),()=>openAccessEditor(editor,id),{'data-permission-edit':'','aria-label':title});
   const accessList=overview.querySelector('.access-list');
   if(!settingsMode && (state.commands.length || Object.keys(pair.actions??{}).length))accessList.append(accessRow('Command access','Commands on this computer the app may run.',allowedLabel(state.commands.filter(command=>pair.actions?.[command.id]===command.hash).length),openCommandAccess,'command-access-dialog'));
-  if(!settingsMode && (state.programs?.some(program=>program.type==='custom') || Object.keys(pair.programGrants??{}).length))accessList.append(accessRow('Custom AI program access','Custom programs that may run with your account permissions.',allowedLabel(Object.keys(pair.programGrants??{}).length),openProgramAccess,'program-access-dialog'));
+  if(!settingsMode && (state.providers.some(program=>program.isolation==='os-account') || Object.keys(pair.programGrants??{}).length))accessList.append(accessRow('Program access','AI programs that may run with your OS account.',allowedLabel(state.providers.filter(program=>hasProgramGrant(pair,program.id)).length),openProgramAccess,'program-access-dialog'));
   if(initialView==='folders')showFolders();else if(initialView==='integrations')showIntegrations();else showOverview();
   dialog.showModal();
 }

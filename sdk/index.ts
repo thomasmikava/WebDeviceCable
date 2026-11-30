@@ -5,7 +5,7 @@ export { BridgeError, BridgeSecurityError } from './secure.js';
 export type { ConnectionKeys, RunnerIdentity, Failure, ErrorCategory } from './secure.js';
 /** Local-only protocol client. Pairing keys belong to one app user and device. */
 /** Stable local AI program ID. Built-in IDs resolve to the editable default entries. */
-export type Provider = 'codex' | 'claude' | (string & {});
+export type Provider = 'codex' | 'claude' | 'opencode' | (string & {});
 export type JobStatus = 'awaiting_approval' | 'queued' | 'running' | 'completed' | 'cancelled' | 'timed_out' | 'blocked' | 'interrupted' | 'failed';
 export interface JobRequest {
   tools?: AppTool[];
@@ -42,7 +42,7 @@ export interface Pairing {
   deviceId: string; files:boolean; automatic: boolean; paused: boolean; revoked: boolean; mode: 'restricted' | 'commands'; actions?: Record<string, string>;
 }
 export interface Capability {
-  integration?: 'codex' | 'claude' | 'custom'; sessions?: boolean; streaming?: boolean; isolation?: 'native' | 'os-account';
+  integration?: 'codex' | 'claude' | 'opencode' | 'custom'; sessions?: boolean; streaming?: boolean; isolation?: 'native' | 'os-account';
   id: Provider; name: string; execution: boolean; eligibility: string; reason: string; source: string;
   appTools:boolean;workspace:boolean;
  text: boolean; json: boolean; imageInput: boolean; documentInput: boolean; imageGeneration: boolean; imageEditing: boolean;
@@ -62,7 +62,7 @@ async function json<T>(response: Response): Promise<T> {
   if (!response.ok) throw new BridgeError(body.error?.code ?? 'http_error', body.error?.message ?? 'Bridge request failed.', response.status, body.error);
   return body as T;
 }
-export interface ExecutionMetadata { toolSetHash?:string; programId?: string; integration?: 'codex' | 'claude' | 'custom'; kind: 'command' | 'native' | 'custom' | 'connection-test'; name?: string; version?: string; versionSource?: 'configured' | 'native' | 'program'; provider?: Provider; model?: string; reasoning?: string }
+export interface ExecutionMetadata { toolSetHash?:string; programId?: string; integration?: 'codex' | 'claude' | 'opencode' | 'custom'; kind: 'command' | 'native' | 'custom' | 'connection-test'; name?: string; version?: string; versionSource?: 'configured' | 'native' | 'program'; provider?: Provider; model?: string; reasoning?: string }
 export interface ActionGroup { id: string; name: string; kind?: 'ai' | 'command'; parentId?: string;
   /** Image stages require a native image-capable program. */
   operation?: 'text' | 'image';
