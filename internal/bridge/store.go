@@ -148,7 +148,12 @@ func Open(dir string) (*App, error) {
 	a.state.IdentityKey = currentIdentity
 	if a.state.Programs == nil {
 		a.state.Programs = defaultPrograms()
+	} else if !a.state.OpenCodeDefaultAdded && len(a.state.Programs) < 32 {
+		if _, exists := a.state.Programs["opencode"]; !exists {
+			a.state.Programs["opencode"] = defaultPrograms()["opencode"]
+		}
 	}
+	a.state.OpenCodeDefaultAdded = true
 	for id, program := range a.state.Programs {
 		if id != program.ID {
 			return nil, errors.New("invalid AI program identity")
@@ -465,7 +470,7 @@ func (a *App) tick() error {
 							j.ActualProvider = metadata.Provider
 							j.ActualModel = metadata.Model
 							j.Billing = "native_subscription"
-							if metadata.Kind == "custom" {
+							if metadata.Kind == "custom" || metadata.Integration == "opencode" {
 								j.Billing = "program_defined"
 							}
 						}

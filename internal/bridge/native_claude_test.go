@@ -22,8 +22,12 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "claude" {
+	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
+	case "claude":
 		claudeFixtureMain()
+		os.Exit(0)
+	case "opencode":
+		openCodeFixtureMain()
 		os.Exit(0)
 	}
 	os.Exit(m.Run())

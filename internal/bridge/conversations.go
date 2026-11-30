@@ -111,7 +111,7 @@ func (a *App) conversationRoutes(mux *http.ServeMux, paired func(func(http.Respo
 				return err
 			}
 		}
-		if program, ok := a.program(plan.Provider); ok && program.Type == "custom" {
+		if program, ok := a.program(plan.Provider); ok && program.usesOSAccount() {
 			if err := a.checkProgramRequest(p, plan, JobRequest{Mode: in.Mode, ConversationID: "checking"}); err != nil {
 				return err
 			}

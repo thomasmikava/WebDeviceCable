@@ -22,8 +22,8 @@ func (a *App) nativeAvailable(p *Pairing, provider, kind string) error {
 	if !ok {
 		return fail(503, "program_unavailable", "The selected AI program was removed. Choose a program explicitly in this connection's settings.")
 	}
-	if program.Type == "custom" && p.ProgramGrants[program.ID] != program.hash() {
-		return fail(403, "program_not_granted", "Grant this custom AI program OS account permissions in the connection's Program access settings.")
+	if err := program.checkGrant(p); err != nil {
+		return err
 	}
 	if err := a.knownProgramAccount(p, provider); err != nil {
 		return err
@@ -106,6 +106,8 @@ func (a *App) startNative(job *Job) {
 		program, _ := a.program(target.Provider)
 		if program.Type == "custom" {
 			go conversation.loop(withProgram(lifetime, program), customAction(program, id != ""), dir, turn, a)
+		} else if program.Type == "opencode" {
+			go a.openCodeLoop(lifetime, conversation, dir, turn, id != "")
 		} else if program.Type == "claude" {
 			go a.claudeLoop(lifetime, conversation, dir, turn, target, id != "")
 		} else {

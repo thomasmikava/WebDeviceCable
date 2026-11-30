@@ -19,8 +19,7 @@ import (
 const LeaseTTL = 12 * time.Second
 const maxJobs = 500
 
-// Provider-backed execution stays disabled until eligibility AND isolation are verified.
-// A UI checkbox or application request cannot override these release gates.
+// Execution stays disabled until the client is checked and the applicable grants are verified.
 type Capability struct {
 	Integration     string `json:"integration,omitempty"`
 	Sessions        bool   `json:"sessions"`
@@ -47,6 +46,7 @@ func Capabilities() []Capability {
 	return []Capability{
 		{ID: "codex", Name: "Codex", NativeInterface: "installed codex app-server (stdio)", Eligibility: "Documented for local/open-source clients; commercial/hosted use is excluded.", Reason: "Install a compatible Codex client and sign in there with ChatGPT. Execution uses an isolated local app-server session; provider distribution conditions apply.", Source: "https://learn.chatgpt.com/docs/app-server#auth-endpoints"},
 		{ID: "claude", Name: "Claude Code", NativeInterface: "installed claude -p (stream-json)", Eligibility: "User-controlled local invocation of the unmodified CLI; provider terms apply.", Reason: "Install a compatible Claude Code client and sign in there with your personal subscription. WDC uses a private, tool-free native session.", Source: "https://code.claude.com/docs/en/headless"},
+		{ID: "opencode", Name: "OpenCode", NativeInterface: "installed opencode run (JSON)", Eligibility: "Explicit per-connection OS account permission required.", Reason: "Install OpenCode and configure a model provider in OpenCode.", Source: "https://opencode.ai/docs/cli/commands#run"},
 	}
 }
 
@@ -151,22 +151,23 @@ type Receipt struct {
 	Hash        string `json:"hash"`
 }
 type State struct {
-	OwnerSettings      *OwnerSettings           `json:"ownerSettings,omitempty"`
-	SettingsRevision   uint64                   `json:"settingsRevision,omitempty"`
-	KeepRequestHistory *bool                    `json:"keepRequestHistory,omitempty"`
-	Programs           map[string]AIProgram     `json:"programs"`
-	IdentityKey        string                   `json:"identityKey,omitempty"`
-	SecurityReset      bool                     `json:"securityReset,omitempty"`
-	Version            int                      `json:"version"`
-	DeviceID           string                   `json:"deviceId"`
-	Enabled            bool                     `json:"enabled"`
-	Revision           uint64                   `json:"revision"`
-	Pairings           map[string]*Pairing      `json:"pairings"`
-	Invitations        map[string]*Invitation   `json:"invitations"`
-	Jobs               []*Job                   `json:"jobs"`
-	Receipts           map[string]Receipt       `json:"receipts,omitempty"`
-	Sharing            *Sharing                 `json:"sharing,omitempty"`
-	Conversations      map[string]*Conversation `json:"conversations"`
+	OpenCodeDefaultAdded bool                     `json:"openCodeDefaultAdded,omitempty"`
+	OwnerSettings        *OwnerSettings           `json:"ownerSettings,omitempty"`
+	SettingsRevision     uint64                   `json:"settingsRevision,omitempty"`
+	KeepRequestHistory   *bool                    `json:"keepRequestHistory,omitempty"`
+	Programs             map[string]AIProgram     `json:"programs"`
+	IdentityKey          string                   `json:"identityKey,omitempty"`
+	SecurityReset        bool                     `json:"securityReset,omitempty"`
+	Version              int                      `json:"version"`
+	DeviceID             string                   `json:"deviceId"`
+	Enabled              bool                     `json:"enabled"`
+	Revision             uint64                   `json:"revision"`
+	Pairings             map[string]*Pairing      `json:"pairings"`
+	Invitations          map[string]*Invitation   `json:"invitations"`
+	Jobs                 []*Job                   `json:"jobs"`
+	Receipts             map[string]Receipt       `json:"receipts,omitempty"`
+	Sharing              *Sharing                 `json:"sharing,omitempty"`
+	Conversations        map[string]*Conversation `json:"conversations"`
 }
 type Lease struct {
 	PairingID string

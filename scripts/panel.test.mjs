@@ -46,8 +46,17 @@ test('a saved route from another panel is never overwritten',async()=>{
 test('manual invitation default survives reloading before its pairing appears',async()=>{
   const p=panel();p.run('rememberDefault({pairingId:"pair"},"codex");pendingDefaults=[];localDevice="";');p.context.apiImpl=async()=>({revision:1,default:{provider:'codex'}});p.run('api=apiImpl;state.pairings=[{id:"pair"}];');await p.run('applyPendingDefaults()');assert.equal(p.run('state.pairings[0].routing.default.provider'),'codex');
 });
-test('default picker chooses the first ready native program without granting custom access',()=>{
-  const p=panel();p.run('state.providers=[{id:"custom",execution:true,name:"Custom"},{id:"claude",execution:false,name:"Claude"},{id:"codex",execution:true,name:"Codex"}];state.programs=[{id:"custom",type:"custom"},{id:"claude",type:"claude"},{id:"codex",type:"codex"}];fillDefaultPrograms($("select"));');assert.equal(p.get('select').value,'codex');assert.equal(p.get('select').options.find(option=>option.value==='custom').disabled,true);
+test('default picker keeps programs that require OS account access behind a connection grant',()=>{
+  const p=panel();
+  p.run(`state.providers=[
+    {id:"opencode",name:"OpenCode",execution:true,isolation:"os-account"},
+    {id:"custom",name:"Custom",execution:true,isolation:"os-account"},
+    {id:"claude",name:"Claude",execution:false,isolation:"native"},
+    {id:"codex",name:"Codex",execution:true,isolation:"native"}
+  ];fillDefaultPrograms($("select"));`);
+  const select=p.get('select');
+  assert.equal(select.value,'codex');
+  for(const id of ['opencode','custom'])assert.equal(select.options.find(option=>option.value===id).disabled,true);
 });
 test('title counts all three types waiting on the user and excludes an approved handoff',()=>{
   const p=panel();p.run('state.pairingRequests=[{id:"connect",name:"App",status:"pending"},{id:"approved",status:"approved"}];state.jobs=[{id:"job",status:"awaiting_approval",request:{kind:"text"}}];state.permissions=[{id:"access",kind:"files"}];renderAttention();');assert.equal(p.document.title,'(3) WebDeviceCable');assert.equal(p.get('notification-hint').hidden,false);

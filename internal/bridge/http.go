@@ -250,7 +250,7 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 		}
 		query := r.URL.Query()
 		program, ok := a.program(query.Get("program"))
-		if !ok || program.Type == "custom" {
+		if !ok || program.usesOSAccount() {
 			return fail(400, "invalid_program", "Select Codex or Claude Code.")
 		}
 		var project FolderGrant

@@ -93,8 +93,12 @@ func (a *App) validateTarget(p *Pairing, target ExecutionTarget) error {
 		}
 		return a.authorizeAction(p, target.Action, "")
 	}
-	if _, ok := a.program(target.Provider); !ok {
+	program, ok := a.program(target.Provider)
+	if !ok {
 		return fail(409, "program_unavailable", "The selected AI program is unavailable. Choose a program explicitly in this connection’s settings.")
+	}
+	if program.Type == "opencode" && (target.Model != "" || target.Reasoning != "") {
+		return fail(400, "unsupported_options", "Set model and reasoning defaults in your OpenCode configuration.")
 	}
 	for _, value := range []string{target.Model, target.Reasoning} {
 		if len(value) > 128 || !utf8.ValidString(value) || strings.ContainsAny(value, "\x00\r\n") {

@@ -227,8 +227,10 @@ func TestProgramEditsRemovalAndUpgradeCompatibility(t *testing.T) {
 	p := f.a.state.Pairings[pair]
 	p.Routing = Routing{Default: &ExecutionTarget{Provider: "codex"}, Groups: map[string]ExecutionTarget{"review": {Provider: "claude"}}}
 	p.NativeAccounts = map[string]string{"codex": "original-account"}
-	// Simulate an older state file with no AI-program configuration.
-	f.a.state.Programs = nil
+	// Simulate an existing installation with a removed Claude default.
+	delete(f.a.state.Programs, "opencode")
+	delete(f.a.state.Programs, "claude")
+	f.a.state.OpenCodeDefaultAdded = false
 	if err := f.a.save(&f.a.state); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +243,12 @@ func TestProgramEditsRemovalAndUpgradeCompatibility(t *testing.T) {
 	}
 	f.a = next
 	t.Cleanup(func() { _ = next.Close() })
+	if _, exists := next.program("opencode"); !exists {
+		t.Fatal("upgrade omitted the OpenCode default")
+	}
+	if _, exists := next.program("claude"); exists {
+		t.Fatal("upgrade restored an intentionally removed default")
+	}
 	if len(next.programList()) != 2 || next.state.Pairings[pair].Routing.Default.Provider != "codex" || next.state.Pairings[pair].NativeAccounts["codex"] != "original-account" {
 		t.Fatal("upgrade changed legacy selection or binding")
 	}

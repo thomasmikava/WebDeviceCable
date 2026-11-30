@@ -5,7 +5,7 @@ export { BridgeError, BridgeSecurityError } from './secure.js';
 export type { ConnectionKeys, RunnerIdentity, Failure, ErrorCategory } from './secure.js';
 /** Local-only protocol client. Pairing keys belong to one app user and device. */
 /** Stable local AI program ID. Built-in IDs resolve to the editable default entries. */
-export type Provider = 'codex' | 'claude' | (string & {});
+export type Provider = 'codex' | 'claude' | 'opencode' | (string & {});
 export type JobStatus = 'awaiting_approval' | 'queued' | 'running' | 'completed' | 'cancelled' | 'timed_out' | 'blocked' | 'interrupted' | 'failed';
 export interface JobRequest {
     tools?: AppTool[];
@@ -88,7 +88,7 @@ export interface Pairing {
     actions?: Record<string, string>;
 }
 export interface Capability {
-    integration?: 'codex' | 'claude' | 'custom';
+    integration?: 'codex' | 'claude' | 'opencode' | 'custom';
     sessions?: boolean;
     streaming?: boolean;
     isolation?: 'native' | 'os-account';
@@ -154,7 +154,7 @@ export interface Capabilities {
 export interface ExecutionMetadata {
     toolSetHash?: string;
     programId?: string;
-    integration?: 'codex' | 'claude' | 'custom';
+    integration?: 'codex' | 'claude' | 'opencode' | 'custom';
     kind: 'command' | 'native' | 'custom' | 'connection-test';
     name?: string;
     version?: string;
