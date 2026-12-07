@@ -165,14 +165,18 @@ test('a catalog response received during a save leaves the permission draft froz
   assert.equal(p.run('draft.read().integrations.claude[0].label'),'Late integration');
 });
 
-test('Access shows one subagent switch off independently of web access',()=>{
+test('Access offers one subagent switch that defaults to off independently of web access',()=>{
   const p=panel();
   p.run('const draft=nativePermissionDraft({id:"pair",files:true,nativePermissions:{webAccess:true}},[],()=>{},()=>{});');
   const rows=p.run('draft.overview.children');
   const subagentRows=Array.from(rows).filter(row=>row.children?.[0]?.children?.[0]?.children?.[0]==='Allow subagents');
   assert.equal(subagentRows.length,1);
-  assert.equal(subagentRows[0].children[1].disabled,true);
+  const subagents=subagentRows[0].children[1];
+  assert.equal(!!subagents.disabled,false);
   assert.equal(p.run('draft.read().allowSubagents'),false);
+  assert.equal(p.run('draft.read().webAccess'),true);
+  subagents.checked=true;
+  assert.equal(p.run('draft.read().allowSubagents'),true);
   assert.equal(p.run('draft.read().webAccess'),true);
 });
 

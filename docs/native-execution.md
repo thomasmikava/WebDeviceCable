@@ -70,13 +70,17 @@ Run the opt-in live checks with `node scripts/native-e2e.mjs --permissions` or a
 
 ### Allow subagents
 
-**Connection → Access → Allow subagents** defaults to Off on new and existing connections. It applies to the dedicated Codex, Claude Code and OpenCode adapters across all request modes. Web and file grants are independent. On remains unavailable until WDC can identify a provider’s child sessions, enforce the parent connection’s permissions in them, and cancel them with the parent.
+**Connection → Access → Allow subagents** defaults to Off on new and existing connections. Turn it on and save to let Codex, Claude Code or OpenCode delegate text tasks. Web and file grants are independent. Changing the setting ends active requests and sessions for these programs.
 
 | Provider | Required check before inference |
 |---|---|
 | Codex | The app-server must report `agents.enabled = false`, `features.multi_agent = false`, and `features.multi_agent_v2 = false` in the effective configuration. The thread must report that it is ephemeral and has no transcript path. |
 | Claude Code 2.1.308 or later | WDC excludes `Agent` from the tool lists and requires `get_settings` to confirm the effective `Agent` deny rule. A web grant still enables `WebSearch` and `WebFetch`. |
 | OpenCode 1.19 or later in 1.x, or 2.4.3 or later in 2.x | WDC creates a root session on its own authenticated loopback server and reads back the ordered session rules before each turn. The session rule denying `task` in v1 or `subagent` in v2 takes precedence over profile and agent rules. [OpenCode session permissions](https://opencode.ai/docs/build/plugins/server#permissions) |
+
+With On, Codex and Claude Code can call WDC's `wdc_spawn_agent` tool. WDC starts each child in a separate temporary native session under the parent's account, model, and existing permissions. Each child receives its delegated task. The result returns to the parent as tool output. A request can delegate up to four tasks, and cancelling the request stops every child. These calls use the owner's existing provider subscription.
+
+OpenCode uses its native `task` or `subagent` tool and its configured child agents when On. This uses the existing OpenCode program grant, including the owner's OS account access. OpenCode's configured permissions govern its agents. WDC checks the session and its descendants through the authenticated server and accepts output from the parent stream. With delegation on, the private server keeps sessions in memory so child work stops with the parent and cannot resume from OpenCode's shared history.
 
 Subagent policy checks were verified on macOS with Codex `0.173.0-alpha.4.1`, Claude Code `2.1.308`, and OpenCode `1.19.6` and `2.4.3`. WDC stops before submitting a prompt when the installed client cannot verify its policy.
 

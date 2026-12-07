@@ -27,25 +27,28 @@ func (a *App) textLimit(pairings ...*Pairing) int {
 }
 
 type commandRun struct {
-	jobID      string
-	limit      int
-	mu         sync.Mutex
-	ctx        context.Context
-	started    bool
-	diagnostic []byte
-	failure    *Failure
-	execution  *ExecutionMetadata
-	artifacts  []Artifact
-	usage      *TokenUsage
-	jsonOutput json.RawMessage
-	cancel     context.CancelFunc
-	stopped    chan struct{}
-	output     []byte
-	truncated  bool
-	done       bool
-	err        error
-	exitCode   *int
-	timedOut   bool
+	jobID          string
+	limit          int
+	mu             sync.Mutex
+	ctx            context.Context
+	started        bool
+	diagnostic     []byte
+	failure        *Failure
+	execution      *ExecutionMetadata
+	artifacts      []Artifact
+	usage          *TokenUsage
+	jsonOutput     json.RawMessage
+	cancel         context.CancelFunc
+	stopped        chan struct{}
+	output         []byte
+	truncated      bool
+	done           bool
+	err            error
+	exitCode       *int
+	timedOut       bool
+	childCalls     int
+	childrenClosed bool
+	children       sync.WaitGroup
 }
 
 func (r *commandRun) Write(p []byte) (int, error) {

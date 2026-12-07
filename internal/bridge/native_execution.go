@@ -141,8 +141,8 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 	finish := func(err error, failure *Failure) {
 		if active != nil {
 			abortCurrent()
+			active.Run.cancelAndWaitForSubagents()
 			active.Run.complete(err, failure)
-			active.Run.cancel()
 			if continuing {
 				close(active.Run.stopped)
 			}
@@ -216,7 +216,8 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 		failRun(e)
 		return
 	}
-	if len(a.nativeToolDefinitions(first.JobID)) > 0 {
+	definitions := a.conversationTools(c, first.JobID)
+	if len(definitions) > 0 {
 		config["features"].(map[string]any)["code_mode_host"] = true
 	}
 	if target.Reasoning != "" {
@@ -235,7 +236,7 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 	// All startup work belongs to the first turn's deadline too.
 	setup, stop := context.WithCancel(first.Run.ctx)
 	defer stop()
-	thread, account, e := prepareCodexWithAccess(setup, rpc, dir, config, target, a.nativeToolDefinitions(first.JobID), access)
+	thread, account, e := prepareCodexWithAccess(setup, rpc, dir, config, target, definitions, access)
 	if e != nil {
 		failRun(e)
 		return
@@ -265,7 +266,7 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 			return errors.New("native tool call limit exceeded")
 		}
 		seenCalls[callKey] = true
-		result, err := a.invokeNativeTool(callCtx, active.JobID, in.Tool, in.Arguments)
+		result, err := a.invokeConversationTool(callCtx, c, active.Run, in.Tool, in.Arguments)
 		var content []any
 		if err == nil {
 			content, err = a.nativeToolContent(callCtx, active.JobID, result, true)
@@ -453,7 +454,7 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 			case "item/started":
 				switch p.Item.Type {
 				case "dynamicToolCall":
-					if active == nil || len(a.nativeToolDefinitions(active.JobID)) == 0 {
+					if active == nil || len(a.conversationTools(c, active.JobID)) == 0 {
 						failRun(fail(403, "permission_denied", "No app tools were authorized for this mode."))
 						return
 					}

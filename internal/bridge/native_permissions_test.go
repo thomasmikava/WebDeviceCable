@@ -42,24 +42,14 @@ func TestSubagentPermissionDefaultsAndRevocation(t *testing.T) {
 	if p := f.a.state.Pairings[pair]; !p.Files || !p.NativePermissions.WebAccess || p.NativePermissions.AllowSubagents {
 		t.Fatal("omitted subagent setting changed file or web access")
 	}
-	rejected := object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{"nativePermissions": map[string]bool{"allowSubagents": true}}, true), 400)
-	if rejected["error"].(map[string]any)["code"] != "subagents_unavailable" {
-		t.Fatal(rejected)
-	}
 	var old Pairing
 	if err := json.Unmarshal([]byte(`{"files":true,"nativePermissions":{"webAccess":true}}`), &old); err != nil ||
 		old.NativePermissions.AllowSubagents || !old.NativePermissions.WebAccess || !old.Files {
 		t.Fatal("older connection did not load with subagents off", err)
 	}
-	// A stored grant from a newer release must fail closed here and be revocable.
-	f.a.mu.Lock()
-	err := f.a.update(func(s *State) error {
-		s.Pairings[pair].NativePermissions.AllowSubagents = true
-		return nil
-	})
-	f.a.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
+	object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{"nativePermissions": map[string]bool{"webAccess": true, "allowSubagents": true}}, true), 200)
+	if p := f.a.state.Pairings[pair]; !p.Files || !p.NativePermissions.WebAccess || !p.NativePermissions.AllowSubagents {
+		t.Fatal("the explicit subagent grant changed file or web access")
 	}
 	jobs := map[string]string{}
 	for _, provider := range []string{"codex", "claude", "opencode"} {

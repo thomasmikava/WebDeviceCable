@@ -178,9 +178,9 @@ func nativePermissionMode(mode string) bool { return mode == "app-tools" || mode
 func (a *App) cancelNativePermissionWork(s *State, pairing string, subagentsChanged bool) {
 	const code = "native_permissions_changed"
 	affected := func(plan *ExecutionPlan, kind, mode string) bool {
-		if subagentsChanged && plan != nil {
+		if subagentsChanged && plan != nil && kind == "text" {
 			program, _ := a.program(plan.Provider)
-			if program.controlsSubagents() {
+			if program.supportsDelegation() {
 				return true
 			}
 		}
@@ -198,12 +198,13 @@ func (a *App) cancelNativePermissionWork(s *State, pairing string, subagentsChan
 	}
 }
 
-func (p AIProgram) controlsSubagents() bool {
+func (p AIProgram) supportsDelegation() bool {
 	return p.Type == "codex" || p.Type == "claude" || p.Type == "opencode"
 }
 
 type nativeAccess struct {
 	web, network       bool
+	subagents          bool
 	folder             string
 	project            FolderGrant
 	integrations       []IntegrationGrant
@@ -222,16 +223,14 @@ func (a *App) nativeAccessForJob(job string, program AIProgram) (nativeAccess, e
 	if pairing == nil {
 		return nativeAccess{}, context.Canceled
 	}
-	if policy.AllowSubagents != pairing.NativePermissions.AllowSubagents {
+	allowDelegation := pairing.NativePermissions.AllowSubagents && program.supportsDelegation() && jobKind(j) == "text"
+	if policy.AllowSubagents != allowDelegation {
 		return nativeAccess{}, context.Canceled
-	}
-	if policy.AllowSubagents {
-		return nativeAccess{}, fail(503, "subagents_unavailable", "WDC cannot yet apply this connection’s permissions to child sessions or stop them with the parent. Turn off Allow subagents in Connection Access.")
 	}
 	if nativePermissionMode(j.Request.Mode) && jobKind(j) == "text" && !policy.equal(pairing.NativePermissions.forProgram(program.ID)) {
 		return nativeAccess{}, context.Canceled
 	}
-	access := nativeAccess{web: policy.WebAccess, network: policy.ShellNetwork, integrations: policy.Integrations[program.ID]}
+	access := nativeAccess{web: policy.WebAccess, network: policy.ShellNetwork, subagents: policy.AllowSubagents, integrations: policy.Integrations[program.ID]}
 	project, single := integrationProject(access.integrations)
 	if !single || project != "" && (program.Type != "claude" || policy.ShellFolder != "" && policy.ShellFolder != project) {
 		return nativeAccess{}, fail(403, "folder_not_granted", "Review the Claude project folder in WDC.")

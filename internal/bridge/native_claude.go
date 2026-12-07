@@ -353,8 +353,8 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 	finish := func(err error, failure *Failure) {
 		if active != nil {
 			abortCurrent()
+			active.Run.cancelAndWaitForSubagents()
 			active.Run.complete(err, failure)
-			active.Run.cancel()
 			close(active.Run.stopped)
 			active.Prompt = ""
 			active.Inputs = nil
@@ -435,7 +435,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 		return
 	}
 	id := nativeUUID()
-	definitions := a.nativeToolDefinitions(first.JobID)
+	definitions := a.conversationTools(c, first.JobID)
 	args := claudeArgs(target, id)
 	adapter := len(definitions) > 0
 	extended := adapter || access.web || access.folder != "" || len(access.integrations) > 0

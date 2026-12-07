@@ -1316,7 +1316,6 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   const projectFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(true)},'Manage shared folders');
   let shellID=initial.shellFolder??'',editorActive=false,loadedKey='',controller,locked=false;
   web.checked=!!initial.webAccess;network.checked=!!initial.shellNetwork;subagents.checked=!!initial.allowSubagents;
-  subagents.disabled=!subagents.checked;
   subagents.onchange=onChange;
 
   const networkRow=switchRow(network,'Allow internet access for shell commands','Allow tools in this folder to connect to the internet, including package registries and remote repositories.');
@@ -1463,7 +1462,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   }
   const overview=el('fieldset',{class:'native-overview'},
     switchRow(web,'Search the web and open public pages','Allow Codex and Claude Code to send search terms and public page addresses.'),
-    switchRow(subagents,'Allow subagents','Available once WDC can enforce this connection’s permissions in child sessions and stop them with the parent.'),
+    switchRow(subagents,'Allow subagents','Let AI programs delegate text tasks. Codex and Claude Code use this connection’s permissions. OpenCode uses its configured agents and permissions.'),
     el('div',{class:'owner-field native-shell-field'},el('label',{},'Run shell commands',selectWrap(shell)),shellHelp,shellFoldersLink),
     networkRow);
   const editor=el('fieldset',{class:'integration-controls'},
@@ -1653,7 +1652,7 @@ function openAppPermissions(pair,initialView='overview') {
     integrationSummary.textContent=integrationCount?`${integrationCount} allowed`:'None';
     const removed=native.removedProjects(draftNative.integrations);
     const notice=[removed.length?`Saving removes project access for ${removed.join(', ')}.`:'',
-      draftNative.allowSubagents!==!!pair.nativePermissions?.allowSubagents?'Saving stops active Codex, Claude Code and OpenCode requests and ends their sessions.':
+      draftNative.allowSubagents!==!!pair.nativePermissions?.allowSubagents?'Saving stops active text requests and sessions for Codex, Claude Code and OpenCode.':
         nativePermissionsKey(draftNative)!==originalNative?'Saving stops active requests and ends sessions that use this app’s AI tools.':''].filter(Boolean).join(' ');
     impact.hidden=!notice;
     if(impact.textContent!==notice)impact.textContent=notice;
