@@ -100,6 +100,27 @@ func TestFileLoginDefaultRespectsManualAndExistingSettings(t *testing.T) {
 	}
 }
 
+func TestLoginItemRecognizesRunnerDataDirectory(t *testing.T) {
+	root := t.TempDir()
+	current := filepath.Join(root, "webdevicecable")
+	legacy := filepath.Join(root, "ai-bridge")
+	if !isDefaultDataDirectory(root, current) {
+		t.Fatal("fresh installation should offer Start at login")
+	}
+	if err := os.Mkdir(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !isDefaultDataDirectory(root, legacy) {
+		t.Fatal("existing installation using its original directory should offer Start at login")
+	}
+	if err := os.Mkdir(current, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !isDefaultDataDirectory(root, current) || isDefaultDataDirectory(root, legacy) {
+		t.Fatal("only the runner's selected default directory should offer Start at login")
+	}
+}
+
 func TestMacLoginItemRequiresInstalledHelper(t *testing.T) {
 	home := t.TempDir()
 	applications := filepath.Join(home, "Applications")

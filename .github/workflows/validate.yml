@@ -90,6 +90,23 @@ jobs:
             assert.equal(manifest.distribution, 'community');
           }
           JS
+      - name: Verify startup from the installed Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          wdc_profile="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$wdc_profile/config" XDG_DATA_HOME="$wdc_profile/share" PREFIX="$wdc_profile/install"
+          mkdir -p "$XDG_CONFIG_HOME"
+          wdc_version="$(node -p "require('./package.json').version")"
+          "dist/staging/WebDeviceCable-$wdc_version-linux-amd64/install.sh"
+          wdc_cli="$PREFIX/bin/WebDeviceCable"
+          trap '"$wdc_cli" stop --if-running; rm -rf "$wdc_profile"' EXIT
+          wdc_entry="$XDG_CONFIG_HOME/autostart/webdevicecable.desktop"
+          "$wdc_cli" start --no-open --port 0
+          grep -F 'desktop --no-open' "$wdc_entry"
+          "$wdc_cli" stop
+          rm "$wdc_entry"
+          "$wdc_cli" start --no-open --port 0
+          test ! -e "$wdc_entry"
       - name: Verify Windows install and Installed Apps removal
         if: runner.os == 'Windows'
         shell: pwsh

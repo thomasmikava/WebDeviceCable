@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/thomasmikava/WebDeviceCable/internal/bridge"
+	"github.com/thomasmikava/WebDeviceCable/internal/desktop"
 )
 
 var version = "dev"
@@ -79,7 +80,7 @@ func run(args []string) error {
 		return e
 	}
 	flags := flag.NewFlagSet("WebDeviceCable "+command, flag.ContinueOnError)
-	dir := flags.String("data-dir", defaultDataDirectory(root), "Private state directory")
+	dir := flags.String("data-dir", desktop.DefaultDataDirectory(root), "Private state directory")
 	port := flags.Int("port", 47321, "Loopback port (0 selects an unused port)")
 	noOpen := flags.Bool("no-open", false, "Do not open the control panel")
 	printLink := flags.Bool("print", false, "Print the private control-panel link")
@@ -206,19 +207,6 @@ func run(args []string) error {
 	default:
 		return errors.New("commands: start, open, stop, desktop, desktop-stop, serve, version")
 	}
-}
-func defaultDataDirectory(root string) string {
-	current := filepath.Join(root, "webdevicecable")
-	if _, e := os.Lstat(current); !errors.Is(e, os.ErrNotExist) {
-		return current
-	}
-	// Keep an existing installation's identity and grants in place. Renaming
-	// the product must not create a second runner with a different identity.
-	legacy := filepath.Join(root, "ai-bridge")
-	if info, e := os.Lstat(legacy); e == nil && info.IsDir() {
-		return legacy
-	}
-	return current
 }
 func readRuntime(dir string) (bridge.RuntimeInfo, error) {
 	var info bridge.RuntimeInfo

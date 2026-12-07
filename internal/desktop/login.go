@@ -100,12 +100,35 @@ func DetectLoginItem(dataDir string) (LoginItem, string) {
 	if e != nil {
 		return nil, "The user configuration directory could not be located."
 	}
-	expected := filepath.Join(config, "WebDeviceCable")
-	if filepath.Clean(dataDir) != filepath.Clean(expected) {
+	if !isDefaultDataDirectory(config, dataDir) {
 		return nil, "Start at login is available only in the installed desktop app with its default data directory."
 	}
 	return installedLoginItem(runtime.GOOS, exe, home, os.Getenv("LOCALAPPDATA"), os.Getenv("APPDATA"), os.Getenv("XDG_CONFIG_HOME"))
 }
+
+// DefaultDataDirectory preserves the existing runner identity after a rename.
+func DefaultDataDirectory(root string) string {
+	current := filepath.Join(root, "webdevicecable")
+	if _, err := os.Lstat(current); !errors.Is(err, os.ErrNotExist) {
+		return current
+	}
+	legacy := filepath.Join(root, "ai-bridge")
+	if info, err := os.Lstat(legacy); err == nil && info.IsDir() {
+		return legacy
+	}
+	return current
+}
+
+func isDefaultDataDirectory(root, dataDir string) bool {
+	expected := DefaultDataDirectory(root)
+	if filepath.Clean(dataDir) == filepath.Clean(expected) {
+		return true
+	}
+	actualInfo, actualErr := os.Stat(dataDir)
+	expectedInfo, expectedErr := os.Stat(expected)
+	return actualErr == nil && expectedErr == nil && os.SameFile(actualInfo, expectedInfo)
+}
+
 func installedLoginItem(platform, exe, home, local, roaming, xdg string) (LoginItem, string) {
 	switch platform {
 	case "linux":

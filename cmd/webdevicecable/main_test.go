@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/thomasmikava/WebDeviceCable/internal/bridge"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/thomasmikava/WebDeviceCable/internal/bridge"
+	"github.com/thomasmikava/WebDeviceCable/internal/desktop"
 )
 
 func TestLauncherAuthenticatesRuntimeWithoutDisclosingKey(t *testing.T) {
@@ -47,7 +49,7 @@ func TestLauncherAuthenticatesRuntimeWithoutDisclosingKey(t *testing.T) {
 func TestDefaultDataDirectoryPreservesExistingInstallation(t *testing.T) {
 	root := t.TempDir()
 	current, legacy := filepath.Join(root, "webdevicecable"), filepath.Join(root, "ai-bridge")
-	if got := defaultDataDirectory(root); got != current {
+	if got := desktop.DefaultDataDirectory(root); got != current {
 		t.Fatalf("fresh installation: %q", got)
 	}
 	if e := os.Mkdir(legacy, 0700); e != nil {
@@ -57,7 +59,7 @@ func TestDefaultDataDirectoryPreservesExistingInstallation(t *testing.T) {
 	if e := os.WriteFile(identity, []byte("existing identity"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if got := defaultDataDirectory(root); got != legacy {
+	if got := desktop.DefaultDataDirectory(root); got != legacy {
 		t.Fatalf("existing installation lost its data directory: %q", got)
 	}
 	if data, e := os.ReadFile(identity); e != nil || string(data) != "existing identity" {
@@ -66,7 +68,7 @@ func TestDefaultDataDirectoryPreservesExistingInstallation(t *testing.T) {
 	if e := os.Mkdir(current, 0700); e != nil {
 		t.Fatal(e)
 	}
-	if got := defaultDataDirectory(root); got != current {
+	if got := desktop.DefaultDataDirectory(root); got != current {
 		t.Fatalf("explicit current installation: %q", got)
 	}
 }
@@ -76,7 +78,7 @@ func TestDefaultDataDirectoryRejectsLegacyFile(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(root, "ai-bridge"), nil, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if got := defaultDataDirectory(root); got != filepath.Join(root, "webdevicecable") {
+	if got := desktop.DefaultDataDirectory(root); got != filepath.Join(root, "webdevicecable") {
 		t.Fatalf("used a legacy file as the state directory: %q", got)
 	}
 }

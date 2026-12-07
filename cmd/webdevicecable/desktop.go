@@ -28,7 +28,7 @@ func desktopSession(args []string, newTray func(string, func(), func()) (desktop
 		return err
 	}
 	flags := flag.NewFlagSet("WebDeviceCable desktop", flag.ContinueOnError)
-	dir := flags.String("data-dir", defaultDataDirectory(root), "Private state directory")
+	dir := flags.String("data-dir", desktop.DefaultDataDirectory(root), "Private state directory")
 	port := flags.Int("port", 47321, "Loopback port (0 selects an unused port)")
 	noOpen := flags.Bool("no-open", false, "Do not open the control panel on startup")
 	if err := flags.Parse(args); err != nil {

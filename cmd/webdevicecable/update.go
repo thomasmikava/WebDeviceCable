@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/gofrs/flock"
 	"github.com/thomasmikava/WebDeviceCable/internal/bridge"
+	"github.com/thomasmikava/WebDeviceCable/internal/desktop"
 	"github.com/thomasmikava/WebDeviceCable/internal/updates"
 	"io"
 	"net/http"
@@ -35,7 +36,7 @@ func updateCLI(args []string) error {
 	if e != nil {
 		return e
 	}
-	dir := flags.String("data-dir", defaultDataDirectory(root), "Private state directory")
+	dir := flags.String("data-dir", desktop.DefaultDataDirectory(root), "Private state directory")
 	force := flags.Bool("end-sessions", false, "End current work before installing")
 	v := flags.String("version", "", "Native update version")
 	stage := flags.String("stage", "", "Native update stage")
