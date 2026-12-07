@@ -18,8 +18,11 @@ import tarfile
 import urllib.request
 import zipfile
 
+from macos_installer import build_macos_installer
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'dist'
+DESKTOP_BRAND = ROOT / 'assets' / 'brand' / 'desktop'
 VERSION = json.loads((ROOT/'package.json').read_text())['version']
 TARGETS = ['linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64', 'windows/amd64', 'windows/arm64']
 DOWNLOAD_NAMES = json.loads((ROOT/'scripts'/'download-names.json').read_text())
@@ -144,9 +147,20 @@ def main():
             app=stage/'WebDeviceCable.app'/'Contents'
             (app/'MacOS').mkdir(parents=True);(app/'Resources').mkdir()
             shutil.copy(binary,app/'Resources'/'WebDeviceCable')
-            shutil.copy(ROOT/'internal'/'bridge'/'web'/'logo.svg',app/'Resources'/'status-icon.svg')
-            swift=['xcrun','swiftc','-parse-as-library','-O','-target',('arm64' if arch=='arm64' else 'x86_64')+'-apple-macos12.0','scripts/Launcher.swift','scripts/UpdateDriver.swift','-module-cache-path',str(stage.parent/f'swift-modules-{arch}')]
-            info=dict(CFBundleIdentifier='org.webdevicecable.local',CFBundleName='WebDeviceCable',CFBundleDisplayName='WebDeviceCable',CFBundleExecutable='wdc-launcher',CFBundleURLTypes=[dict(CFBundleURLName='WebDeviceCable connection',CFBundleURLSchemes=['webdevicecable'])],CFBundlePackageType='APPL',CFBundleShortVersionString=VERSION,CFBundleVersion=VERSION,LSMinimumSystemVersion='12.0',LSUIElement=True)
+            shutil.copy(DESKTOP_BRAND/'macos-menu-bar.png',app/'Resources'/'status-icon.png')
+            shutil.copy(DESKTOP_BRAND/'WebDeviceCable.icns',app/'Resources')
+            swift=['xcrun','swiftc','-parse-as-library','-O','-target',('arm64' if arch=='arm64' else 'x86_64')+'-apple-macos12.0','-module-cache-path',str(stage.parent/f'swift-modules-{arch}')]
+            login_app=app/'Library'/'LoginItems'/'WebDeviceCableLogin.app'
+            login_executable=login_app/'Contents'/'MacOS'/'wdc-login-launcher'
+            login_executable.parent.mkdir(parents=True)
+            login_resources=login_app/'Contents'/'Resources'
+            login_resources.mkdir()
+            shutil.copy(DESKTOP_BRAND/'WebDeviceCable.icns',login_resources)
+            login_info=dict(CFBundleIdentifier='org.webdevicecable.local.login',CFBundleName='WebDeviceCable',CFBundleExecutable=login_executable.name,CFBundleIconFile='WebDeviceCable.icns',CFBundlePackageType='APPL',CFBundleShortVersionString=VERSION,CFBundleVersion=VERSION,LSMinimumSystemVersion='12.0',LSBackgroundOnly=True)
+            with (login_app/'Contents'/'Info.plist').open('wb') as handle: plistlib.dump(login_info,handle)
+            run(swift+['scripts/LoginLauncher.swift','scripts/MacLoginItem.swift','-o',login_executable])
+            swift+=['scripts/Launcher.swift','scripts/UpdateDriver.swift','scripts/MacLoginItem.swift']
+            info=dict(CFBundleIdentifier='org.webdevicecable.local',CFBundleName='WebDeviceCable',CFBundleDisplayName='WebDeviceCable',CFBundleExecutable='wdc-launcher',CFBundleIconFile='WebDeviceCable.icns',CFBundleURLTypes=[dict(CFBundleURLName='WebDeviceCable connection',CFBundleURLSchemes=['webdevicecable'])],CFBundlePackageType='APPL',CFBundleShortVersionString=VERSION,CFBundleVersion=VERSION,LSMinimumSystemVersion='12.0',LSUIElement=True)
             if updates:
                 framework=sparkle().resolve()
                 (app/'Frameworks').mkdir();shutil.copytree(framework/'Sparkle.framework',app/'Frameworks'/'Sparkle.framework',symlinks=True)
@@ -159,6 +173,7 @@ def main():
                 run(['codesign','--force','--options','runtime','--timestamp','--sign',require('WDC_SIGN_IDENTITY'),binary])
             elif args.community or args.macos_updates_candidate:
                 # Ad-hoc signatures need no name, email, certificate or Apple account.
+                run(['codesign','--force','--timestamp=none','--sign','-',login_app])
                 for executable in [binary,app/'Resources'/'WebDeviceCable',app/'MacOS'/'wdc-launcher']:
                     run(['codesign','--force','--timestamp=none','--sign','-',executable])
                 run(['codesign','--force','--timestamp=none','--sign','-',app.parent])
@@ -172,9 +187,8 @@ def main():
                 if payload.exists(): shutil.rmtree(payload)
                 (payload/'Applications').mkdir(parents=True);shutil.copytree(app.parent,payload/'Applications'/'WebDeviceCable.app',symlinks=True)
                 pkg=out/f'{download}.pkg';pkg.unlink(missing_ok=True)
-                command=['pkgbuild','--root',str(payload),'--identifier',f'org.webdevicecable.local.{arch}','--version',VERSION,'--install-location','/']
-                if args.release: command+=['--sign',require('WDC_INSTALLER_IDENTITY')]
-                run(command+[str(pkg)])
+                identity=require('WDC_INSTALLER_IDENTITY') if args.release else None
+                build_macos_installer(lambda *argv: run(argv), payload, pkg, arch, VERSION, identity)
                 if args.release:
                     notarize(pkg);run(['xcrun','stapler','staple',pkg]);run(['xcrun','stapler','validate',pkg]);run(['pkgutil','--check-signature',pkg])
                 produced.append(pkg)
@@ -187,7 +201,8 @@ def main():
             installer=out/f'{download}-Setup.exe';installer.unlink(missing_ok=True)
             prefix='/' if os.name=='nt' else '-'
             definitions=dict(VERSION=VERSION,NUMERIC_VERSION=VERSION.split('-')[0],ARCH=arch,
-                             ARCH_LABEL='x64' if arch=='amd64' else 'ARM64',STAGE=stage,OUTPUT=installer)
+                             ARCH_LABEL='x64' if arch=='amd64' else 'ARM64',STAGE=stage,OUTPUT=installer,
+                             INSTALLER_ICON=DESKTOP_BRAND/'WebDeviceCable.ico')
             run([compiler,prefix+'V2',*[f'{prefix}D{key}={value}' for key,value in definitions.items()],
                  ROOT/'scripts'/'windows-installer.nsi'])
             if args.release:
@@ -198,7 +213,8 @@ def main():
                 # Community/manual downloads contain only the EXE installer.
                 archive=out/f'{download}-Update.zip';zip_stage(stage,archive,False);produced.append(archive)
         else:
-            shutil.copy(ROOT/'internal'/'bridge'/'web'/'logo.svg',stage/'webdevicecable.svg')
+            shutil.copy(ROOT/'internal'/'bridge'/'web'/'favicon.svg',stage/'webdevicecable.svg')
+            shutil.copy(ROOT/'internal'/'desktop'/'icon.png',stage/'webdevicecable.png')
             for source,name in [('install-linux.sh','install.sh'),('uninstall-linux.sh','uninstall.sh')]:
                 shutil.copy(ROOT/'scripts'/source,stage/name);(stage/name).chmod(0o755)
             archive=out/f'{download}.tar.gz';archive.unlink(missing_ok=True)

@@ -75,6 +75,10 @@ This workflow distributes Developer ID-signed Apple silicon and Intel packages a
 
 [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) · [GitHub draft releases](https://cli.github.com/manual/gh_release_create)
 
+## Desktop icons
+
+The desktop assets use the control panel's WDC symbol and favicon. To regenerate the Mac app and installer assets and Windows executable resources on macOS, install librsvg, ImageMagick, and Go, then run `sh scripts/rebuild-desktop-icons.sh`. Commit the generated assets with the source artwork so release builds can use them directly.
+
 ## Signing keys
 
 Publisher certificates, notary credentials, the WebDeviceCable release key and the Sparkle key are maintainer secrets. Store them outside the source repository, with restricted permissions and encrypted backups. Never pass private key material as a command-line argument, commit it, include it in an artifact or make it available to pull-request builds.

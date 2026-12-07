@@ -14,10 +14,12 @@ final class Launcher: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installStatusItem()
+        MacLoginItem.applyDefault()
 #if canImport(Sparkle)
         updateDriver = UpdateDriver(execute: runCapture)
 #endif
         let background = UserDefaults.standard.bool(forKey: "WDCBackgroundUpdateRelaunch")
+            || CommandLine.arguments.dropFirst().contains(MacLoginItem.startArgument)
         UserDefaults.standard.removeObject(forKey: "WDCBackgroundUpdateRelaunch")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             if !self.receivedURL {
@@ -56,7 +58,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "WebDeviceCable"
         if let button = item.button {
-            if let url = Bundle.main.url(forResource: "status-icon", withExtension: "svg"),
+            if let url = Bundle.main.url(forResource: "status-icon", withExtension: "png"),
                let image = NSImage(contentsOf: url) {
                 image.size = NSSize(width: 18, height: 18)
                 image.isTemplate = true
@@ -167,6 +169,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
 @main
 struct WebDeviceCableApplication {
     static func main() {
+        if MacLoginItem.runCommand(Array(CommandLine.arguments.dropFirst())) { return }
         let app = NSApplication.shared
         let delegate = Launcher()
         app.delegate = delegate

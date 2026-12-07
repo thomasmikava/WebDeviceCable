@@ -28,7 +28,7 @@ async function fixture(t,legacy=false,macUpdates=false){
   await writeFile(join(stage,'build-manifest.json'),JSON.stringify(manifest));
   const output=join(dir,`WebDeviceCable-${version}-${downloadNames[`windows/${arch}`]}-Setup.exe`);
   const prefix=process.platform==='win32'?'/':'-';
-  const definitions={VERSION:version,NUMERIC_VERSION:version,ARCH:arch,ARCH_LABEL:arch==='amd64'?'x64':'ARM64',STAGE:stage,OUTPUT:output};
+  const definitions={VERSION:version,NUMERIC_VERSION:version,ARCH:arch,ARCH_LABEL:arch==='amd64'?'x64':'ARM64',STAGE:stage,OUTPUT:output,INSTALLER_ICON:resolve('assets/brand/desktop/WebDeviceCable.ico')};
   const result=spawnSync(process.env.WDC_MAKENSIS??'makensis',[prefix+'V2',...Object.entries(definitions).map(([key,value])=>`${prefix}D${key}=${value}`),resolve('scripts/windows-installer.nsi')],{encoding:'utf8'});
   assert.equal(result.status,0,result.stderr??result.error?.message);
  }

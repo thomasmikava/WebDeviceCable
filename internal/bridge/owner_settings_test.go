@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/thomasmikava/WebDeviceCable/internal/desktop"
 )
 
 func settingsBody(f *fixture, change func(*OwnerSettings)) map[string]any {
@@ -278,8 +280,10 @@ type fakeLoginItem struct {
 	writes  int
 }
 
-func (f *fakeLoginItem) Status() (bool, error) { return f.enabled, nil }
-func (f *fakeLoginItem) Set(on bool) error     { f.enabled = on; f.writes++; return nil }
+func (f *fakeLoginItem) Status() (desktop.LoginStatus, error) {
+	return desktop.LoginStatus{Supported: true, Enabled: f.enabled}, nil
+}
+func (f *fakeLoginItem) Set(on bool) error { f.enabled = on; f.writes++; return nil }
 func TestOwnerLoginThroughAbstraction(t *testing.T) {
 	f := setup(t)
 	fake := &fakeLoginItem{}

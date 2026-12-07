@@ -33,5 +33,11 @@ EOF
 bridge_icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 mkdir -p "$bridge_icons"
 install -m 644 "$bridge_source/webdevicecable.svg" "$bridge_icons/webdevicecable.svg"
+# Keep a raster fallback for desktop environments without SVG icon support.
+if [ -f "$bridge_source/webdevicecable.png" ]; then
+  bridge_png_icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps"
+  mkdir -p "$bridge_png_icons"
+  install -m 644 "$bridge_source/webdevicecable.png" "$bridge_png_icons/webdevicecable.png"
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database "$bridge_apps"; fi
 if command -v xdg-mime >/dev/null 2>&1; then xdg-mime default webdevicecable.desktop x-scheme-handler/webdevicecable || printf 'Open WebDeviceCable from your application menu to finish protocol registration.\n' >&2; fi

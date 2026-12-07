@@ -806,7 +806,12 @@ $('command-form').onsubmit = action(async event => {
   await api(editingCommand ? `/commands/${editingCommand.id}` : '/commands', {method:editingCommand ? 'PUT' : 'POST',body:JSON.stringify(command)});
   $('command-dialog').close();
 });
-$('start-at-login').onclick=action(async()=>{const enabled=!state.login?.enabled;await api('/login',{method:'PATCH',body:JSON.stringify({enabled})});notify(enabled?'Start at login enabled.':'Start at login disabled.','success');});
+$('start-at-login').onclick=action(async()=>{
+  const enabled=!(state.login?.enabled||state.login?.approvalRequired);
+  const login=await api('/login',{method:'PATCH',body:JSON.stringify({enabled})});
+  if(login.reason){notify(login.reason,login.approvalRequired?'info':'error');return;}
+  notify(login.enabled?'Start at login enabled.':'Start at login disabled.','success');
+});
 $('toggle-runner').onclick = action(() => api('/runner', {method:'PATCH',body:JSON.stringify({enabled:!state.enabled})}));
 $('clear-history').onclick = action(async () => { if (await confirmAction('Clear request history?', 'Finished requests and their output will be removed. Active requests will stay.', 'Clear history', true)) await api('/history', {method:'DELETE'}); });
 $('sign-out').onclick = action(async () => { if(!await confirmAction('Lock this panel?','To reopen, choose the WebDeviceCable menu-bar or system-tray icon, then Open, or launch WebDeviceCable from your applications menu.','Lock panel'))return; await api('/session', {method:'DELETE'}); csrf = ''; lock(); });
@@ -1271,7 +1276,15 @@ function renderOwnerSettings(){
     await api('/settings',{method:'PATCH',body:JSON.stringify({expectedRevision:draft.revision,confirmDiscard:reduced,settings:{maximumRequestSeconds:time.read(),history:h,outputBytes:output.read(),connectionExpirySeconds:expiryMode.value==='never'?0:expiry.read(),...(provider.value?{default:{provider:provider.value,model:model.value,reasoning:reasoning.value}}:{})}})});ownerSettingsDraft=undefined;notify('Defaults saved.','success');
   });$('owner-settings').replaceChildren(form);
 }
-function renderLoginSetting(){const login=state.login;$('login-setting').hidden=!login;$('start-at-login').disabled=!login?.supported;$('start-at-login').setAttribute('aria-checked',String(!!login?.enabled));$('login-help').textContent=login?.supported?'Open the desktop app in the background when you sign in. Changes apply immediately.':login?.reason||'Start at login is unavailable in this installation.';}
+function renderLoginSetting(){
+  const login=state.login;
+  $('login-setting').hidden=!login;
+  $('start-at-login').disabled=!login?.supported;
+  $('start-at-login').setAttribute('aria-checked',String(!!(login?.enabled||login?.approvalRequired)));
+  $('login-help').textContent=login?.reason||(login?.supported
+    ?'Open the desktop app in the background when you sign in. Changes apply immediately.'
+    :'Start at login is unavailable in this installation.');
+}
 
 function switchRow(input,title,description){
   input.classList.add('switch');input.setAttribute('role','switch');
