@@ -520,7 +520,7 @@ func (a *App) replaceFolderGrants(s *State, p *Pairing, folders []FolderGrant) {
 		changed = true
 	}
 	if changed {
-		a.cancelNativePermissionWork(s, p.ID)
+		a.cancelNativePermissionWork(s, p.ID, false)
 	}
 	p.Folders = folders
 	a.cancelPermissionWork(s, p.ID, "permissions_changed")

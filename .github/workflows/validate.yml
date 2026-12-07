@@ -39,6 +39,9 @@ jobs:
             Linux) sudo apt-get update && sudo apt-get install -y nsis p7zip-full ;;
           esac
       - run: node --test scripts/release.test.mjs
+      - name: Test resumable macOS release checkpoints
+        if: runner.os != 'Windows'
+        run: python3 -m unittest discover -s scripts -p 'test_release_macos.py'
       - name: Build local runner
         run: |
           mkdir -p dist

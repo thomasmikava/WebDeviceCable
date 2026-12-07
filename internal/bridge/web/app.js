@@ -1292,7 +1292,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   const programs=(state.programs??[]).filter(program=>program.type==='codex'||program.type==='claude');
   const programByID=new Map(programs.map(program=>[program.id,program]));
   const projectChoices=new Map(Object.entries(selected).map(([id,grants])=>[id,grants.find(grant=>grant.projectFolder)?.projectFolder??'']));
-  const web=el('input',{type:'checkbox'}),network=el('input',{type:'checkbox'});
+  const web=el('input',{type:'checkbox'}),network=el('input',{type:'checkbox'}),subagents=el('input',{type:'checkbox'});
   const shell=el('select',{'aria-label':'Run shell commands'});
   const project=el('select',{'aria-label':'Project folder for MCP servers'});
   const program=el('select',{'aria-label':'AI program for integrations'},
@@ -1302,7 +1302,9 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   const shellFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(false)},'Manage shared folders');
   const projectFoldersLink=el('button',{type:'button',class:'text-button',onclick:()=>manageFolders(true)},'Manage shared folders');
   let shellID=initial.shellFolder??'',editorActive=false,loadedKey='',controller,locked=false;
-  web.checked=!!initial.webAccess;network.checked=!!initial.shellNetwork;
+  web.checked=!!initial.webAccess;network.checked=!!initial.shellNetwork;subagents.checked=!!initial.allowSubagents;
+  subagents.disabled=!subagents.checked;
+  subagents.onchange=onChange;
 
   const networkRow=switchRow(network,'Allow internet access for shell commands','Allow tools in this folder to connect to the internet, including package registries and remote repositories.');
   const shellChoices=()=>folders.filter(folder=>folder.id&&folder.write);
@@ -1318,7 +1320,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   };
   const read=()=>{
     const shellFolder=shellScope();
-    return {webAccess:web.checked,shellFolder,shellNetwork:!!shellFolder&&network.checked,
+    return {webAccess:web.checked,allowSubagents:subagents.checked,shellFolder,shellNetwork:!!shellFolder&&network.checked,
       integrations:Object.fromEntries(Object.keys(selected).sort().map(id=>[id,currentGrants(id).sort((a,b)=>a.id.localeCompare(b.id))]).filter(([,grants])=>grants.length))};
   };
   const removedProjects=desired=>Object.entries(initial.integrations??{}).flatMap(([id,grants])=>grants.filter(grant=>
@@ -1448,6 +1450,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
   }
   const overview=el('fieldset',{class:'native-overview'},
     switchRow(web,'Search the web and open public pages','Allow Codex and Claude Code to send search terms and public page addresses.'),
+    switchRow(subagents,'Allow subagents','Available once WDC can enforce this connection’s permissions in child sessions and stop them with the parent.'),
     el('div',{class:'owner-field native-shell-field'},el('label',{},'Run shell commands',selectWrap(shell)),shellHelp,shellFoldersLink),
     networkRow);
   const editor=el('fieldset',{class:'integration-controls'},
@@ -1467,7 +1470,7 @@ function nativePermissionDraft(pair, folders, onChange, manageFolders) {
 }
 
 function nativePermissionsKey(permissions={}) {
-  return JSON.stringify({webAccess:!!permissions.webAccess,shellFolder:permissions.shellFolder??'',shellNetwork:!!permissions.shellNetwork,
+  return JSON.stringify({webAccess:!!permissions.webAccess,allowSubagents:!!permissions.allowSubagents,shellFolder:permissions.shellFolder??'',shellNetwork:!!permissions.shellNetwork,
     integrations:Object.fromEntries(Object.entries(permissions.integrations??{}).filter(([,grants])=>grants.length).sort(([a],[b])=>a.localeCompare(b)).map(([id,grants])=>[id,[...grants].sort((a,b)=>a.id.localeCompare(b.id))]))});
 }
 
@@ -1637,7 +1640,8 @@ function openAppPermissions(pair,initialView='overview') {
     integrationSummary.textContent=integrationCount?`${integrationCount} allowed`:'None';
     const removed=native.removedProjects(draftNative.integrations);
     const notice=[removed.length?`Saving removes project access for ${removed.join(', ')}.`:'',
-      nativePermissionsKey(draftNative)!==originalNative?'Saving stops active requests and ends sessions that use this app’s AI tools.':''].filter(Boolean).join(' ');
+      draftNative.allowSubagents!==!!pair.nativePermissions?.allowSubagents?'Saving stops active Codex, Claude Code and OpenCode requests and ends their sessions.':
+        nativePermissionsKey(draftNative)!==originalNative?'Saving stops active requests and ends sessions that use this app’s AI tools.':''].filter(Boolean).join(' ');
     impact.hidden=!notice;
     if(impact.textContent!==notice)impact.textContent=notice;
   };

@@ -165,6 +165,17 @@ test('a catalog response received during a save leaves the permission draft froz
   assert.equal(p.run('draft.read().integrations.claude[0].label'),'Late integration');
 });
 
+test('Access shows one subagent switch off independently of web access',()=>{
+  const p=panel();
+  p.run('const draft=nativePermissionDraft({id:"pair",files:true,nativePermissions:{webAccess:true}},[],()=>{},()=>{});');
+  const rows=p.run('draft.overview.children');
+  const subagentRows=Array.from(rows).filter(row=>row.children?.[0]?.children?.[0]?.children?.[0]==='Allow subagents');
+  assert.equal(subagentRows.length,1);
+  assert.equal(subagentRows[0].children[1].disabled,true);
+  assert.equal(p.run('draft.read().allowSubagents'),false);
+  assert.equal(p.run('draft.read().webAccess'),true);
+});
+
 test('history choices resolve both overrides and show the current global value',()=>{
   const p=panel();p.run('const choices=requestHistoryChoice({});');
   assert.deepEqual(Array.from(p.run('choices.options')).map(option=>option.value),['global','keep','for','discard']);

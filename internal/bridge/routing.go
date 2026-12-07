@@ -233,6 +233,9 @@ func (a *App) resolvePlan(p *Pairing, request JobRequest) (*ExecutionPlan, error
 	if plan.Kind == "text" && nativePermissionMode(request.Mode) && (program.Type == "codex" || program.Type == "claude") {
 		plan.NativePermissions = p.NativePermissions.forProgram(program.ID)
 	}
+	if program.controlsSubagents() {
+		plan.NativePermissions.AllowSubagents = p.NativePermissions.AllowSubagents
+	}
 	if plan.Kind != "text" && plan.Kind != "command" && program.Type != "codex" {
 		return nil, fail(400, "invalid_job", "Image operations require Codex.")
 	}

@@ -88,13 +88,14 @@ func tomlValue(v any) string {
 }
 func codexConfig(dir string, images bool) map[string]any {
 	features := map[string]any{}
-	for _, key := range []string{"apps", "plugins", "hooks", "shell_tool", "multi_agent", "memories", "skill_search", "web_search_request", "web_search_cached", "code_mode", "code_mode_host", "browser_use", "computer_use", "in_app_browser", "workspace_dependencies", "view_image", "remote_plugin", "skill_mcp_dependency_install", "tool_suggest", "enable_mcp_apps", "auth_elicitation"} {
+	for _, key := range []string{"apps", "plugins", "hooks", "shell_tool", "multi_agent", "multi_agent_v2", "memories", "skill_search", "web_search_request", "web_search_cached", "code_mode", "code_mode_host", "browser_use", "computer_use", "in_app_browser", "workspace_dependencies", "view_image", "remote_plugin", "skill_mcp_dependency_install", "tool_suggest", "enable_mcp_apps", "auth_elicitation"} {
 		features[key] = false
 	}
 	features["image_generation"] = images
 	features["code_mode_host"] = images
 	return map[string]any{
-		"features": features, "mcp_servers": map[string]any{}, "plugins": map[string]any{}, "apps": map[string]any{"_default": map[string]any{"enabled": false}},
+		"features": features, "agents": map[string]any{"enabled": false},
+		"mcp_servers": map[string]any{}, "plugins": map[string]any{}, "apps": map[string]any{"_default": map[string]any{"enabled": false}},
 		"model_provider": "openai", "notify": []string{}, "web_search": "disabled", "project_doc_max_bytes": 0, "model_instructions_file": filepath.Join(dir, "instructions.txt"), "developer_instructions": "",
 		"history": map[string]any{"persistence": "none"}, "analytics": map[string]any{"enabled": false}, "otel": map[string]any{"exporter": "none", "trace_exporter": "none", "metrics_exporter": "none", "log_user_prompt": false},
 		"default_permissions": "wdc", "permissions": map[string]any{"wdc": map[string]any{"filesystem": map[string]any{":minimal": "read", dir: "write"}, "network": map[string]any{"enabled": false}}},
@@ -120,13 +121,13 @@ func startNativeRPC(parent context.Context, path, dir string, config map[string]
 	return rpc, nil
 }
 
-func startNativeProcess(parent context.Context, path, dir string, args []string, stderr io.Writer) (*nativeRPC, error) {
+func startNativeProcess(parent context.Context, path, dir string, args []string, stderr io.Writer, env ...string) (*nativeRPC, error) {
 	ctx, cancel := context.WithCancel(parent)
 	program := contextProgram(parent)
 	args = append(append([]string{}, program.Arguments...), args...)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
-	cmd.Env = programEnv(program)
+	cmd.Env = append(programEnv(program), env...)
 	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second
 	input, e := cmd.StdinPipe()
@@ -326,7 +327,9 @@ type codexThread struct {
 		Network bool `json:"networkAccess"`
 	} `json:"sandbox"`
 	Thread struct {
-		ID string `json:"id"`
+		ID        string  `json:"id"`
+		Ephemeral bool    `json:"ephemeral"`
+		Path      *string `json:"path"`
 	} `json:"thread"`
 }
 
@@ -518,6 +521,9 @@ func prepareCodexWithAccess(ctx context.Context, rpc *nativeRPC, dir string, con
 	if e = rpc.call(ctx, "thread/start", params, &thread); e != nil {
 		return thread, "", e
 	}
+	if !thread.Thread.Ephemeral || thread.Thread.Path != nil {
+		return thread, "", fail(503, "native_isolation_unavailable", "Codex could not confirm a temporary session.")
+	}
 	if target.Reasoning != "" && thread.Reasoning != target.Reasoning {
 		return thread, "", errors.New("native reasoning preference was not enforced")
 	}
@@ -544,13 +550,23 @@ func readCodexControls(ctx context.Context, rpc *nativeRPC, config map[string]an
 		Config map[string]json.RawMessage `json:"config"`
 	}
 	if e := rpc.call(ctx, "config/read", map[string]any{"includeLayers": false}, &read); e != nil {
-		return nil, e
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, codexSubagentPolicyError()
+	}
+	// Codex can select multi-agent v2 from the model catalog regardless of
+	// the legacy flag. agents.enabled is the cross-version kill switch.
+	var agents struct {
+		Enabled *bool `json:"enabled"`
+	}
+	var effectiveFeatures map[string]any
+	if json.Unmarshal(read.Config["agents"], &agents) != nil || agents.Enabled == nil || *agents.Enabled ||
+		json.Unmarshal(read.Config["features"], &effectiveFeatures) != nil ||
+		effectiveFeatures["multi_agent"] != false || effectiveFeatures["multi_agent_v2"] != false {
+		return nil, codexSubagentPolicyError()
 	}
 	// Managed policy must not silently turn a disabled capability back on.
-	var effectiveFeatures map[string]any
-	if json.Unmarshal(read.Config["features"], &effectiveFeatures) != nil {
-		return nil, errors.New("native feature controls unavailable")
-	}
 	for key, wanted := range config["features"].(map[string]any) {
 		if effectiveFeatures[key] != wanted {
 			return nil, fmt.Errorf("native feature policy could not verify %s", key)
@@ -605,4 +621,8 @@ func readCodexControls(ctx context.Context, rpc *nativeRPC, config map[string]an
 		return nil, errors.New("custom ChatGPT endpoint is not supported")
 	}
 	return read.Config, nil
+}
+
+func codexSubagentPolicyError() error {
+	return fail(503, "subagent_policy_unavailable", "Codex could not confirm that agents.enabled, multi_agent and multi_agent_v2 are off. Update Codex or review its managed settings.")
 }

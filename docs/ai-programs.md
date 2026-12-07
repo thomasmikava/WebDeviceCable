@@ -66,7 +66,7 @@ Executable paths, profiles, diagnostic account identities and grants stay local.
 ## OpenCode
 
 1. Install [OpenCode](https://opencode.ai/docs/) 1.19 or later in the 1.x series,
-   or use OpenCode 2.x. Configure a model provider in OpenCode and verify that
+   or 2.4.3 or later in the 2.x series. Configure a model provider in OpenCode and verify that
    `opencode run` works on this computer. WDC checks the CLI version without
    checking the provider account or starting inference.
 2. In **Connections → Access → Program access**, allow **OpenCode** for the
@@ -90,9 +90,7 @@ to web access, shell and MCP. The WDC web, coding folder, and per-integration
 toggles apply to Codex and Claude Code. OpenCode does not use WDC app tools,
 workspace mode, JSON schemas, or image inputs or generation.
 
-OpenCode can retain sessions in its own history. WDC archives OpenCode 2.x
-sessions and starts them with a private server. Revoking the program grant ends
-active WDC requests and conversations. SDK results report
+WDC verifies the session-scoped [subagent deny rule](native-execution.md#allow-subagents) on an authenticated loopback server before each OpenCode turn. OpenCode can retain sessions in its own history. WDC archives OpenCode 2.x sessions after each completed turn. Revoking the program grant ends active WDC requests and conversations. SDK results report
 `billing: "program_defined"` for OpenCode.
 
 ## Custom interface: `wdc-ai-jsonl-v1`

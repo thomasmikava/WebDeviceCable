@@ -68,6 +68,20 @@ Traditional WDC Commands are still separate configured executables, granted by c
 
 Run the opt-in live checks with `node scripts/native-e2e.mjs --permissions` or add `--claude`. The checks create disposable pairing state and a disposable coding folder and use the installed client’s existing subscription. `--web-access` and `--shell-access` run the checks independently.
 
+### Allow subagents
+
+**Connection → Access → Allow subagents** defaults to Off on new and existing connections. It applies to the dedicated Codex, Claude Code and OpenCode adapters across all request modes. Web and file grants are independent. On remains unavailable until WDC can identify a provider’s child sessions, enforce the parent connection’s permissions in them, and cancel them with the parent.
+
+| Provider | Required check before inference |
+|---|---|
+| Codex | The app-server must report `agents.enabled = false`, `features.multi_agent = false`, and `features.multi_agent_v2 = false` in the effective configuration. The thread must report that it is ephemeral and has no transcript path. |
+| Claude Code 2.1.308 or later | WDC excludes `Agent` from the tool lists and requires `get_settings` to confirm the effective `Agent` deny rule. A web grant still enables `WebSearch` and `WebFetch`. |
+| OpenCode 1.19 or later in 1.x, or 2.4.3 or later in 2.x | WDC creates a root session on its own authenticated loopback server and reads back the ordered session rules before each turn. The session rule denying `task` in v1 or `subagent` in v2 takes precedence over profile and agent rules. [OpenCode session permissions](https://opencode.ai/docs/build/plugins/server#permissions) |
+
+Subagent policy checks were verified on macOS with Codex `0.173.0-alpha.4.1`, Claude Code `2.1.308`, and OpenCode `1.19.6` and `2.4.3`. WDC stops before submitting a prompt when the installed client cannot verify its policy.
+
+To reproduce the Codex failure, start an app-server thread with `ephemeral: true`, choose `gpt-6.2-sol`, and disable only `features.multi_agent` among the subagent controls. Ask the model to spawn a child with the full parent conversation (`fork_turns: "all"`). The model catalog selects multi-agent v2, and the full-context fork fails with `no rollout found for thread id` because the parent’s transcript is temporary. With all three controls off, the same ephemeral thread has no spawn tool.
+
 ## App tools and Workspace
 
 Codex receives a bounded explicit `dynamicTools` list; only `item/tool/call` requests bound to the active thread/turn reach WDC's dispatcher. The default profile denies native command, file-change, integration, approval and authentication requests. The connection permissions above govern optional tools. The local code-mode host is enabled only when needed for images or registered tools, with the same verified native filesystem/network profile.

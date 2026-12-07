@@ -25,10 +25,62 @@ func TestWebAccessPairingDefaultRequiresOwnerDecision(t *testing.T) {
 			request := f.a.pairingRequests[id]
 			object(t, f.req("POST", "/v2/pairings/claim", origin, request.Invitation, "", map[string]string{"appId": "research", "appUser": "owner"}, false), 201)
 			p := f.a.state.Pairings[request.PairingID]
-			if p.NativePermissions.WebAccess != allow || p.Automatic || p.NativePermissions.ShellFolder != "" || p.NativePermissions.ShellNetwork {
+			if p.NativePermissions.WebAccess != allow || p.NativePermissions.AllowSubagents || p.Automatic || p.NativePermissions.ShellFolder != "" || p.NativePermissions.ShellNetwork {
 				t.Fatal("the saved access differs from the owner's decision")
 			}
 		})
+	}
+}
+
+func TestSubagentPermissionDefaultsAndRevocation(t *testing.T) {
+	f, origin, pair, lease := groupedNativeFixture(t)
+	f.a.native = append(f.a.native, NativeStatus{ID: "opencode", Execution: true, Sessions: true})
+	openCode, _ := f.a.program("opencode")
+	grantProgram(t, f, pair, openCode)
+	patch := "/api/pairings/" + pair
+	object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{"nativePermissions": map[string]bool{"webAccess": true}}, true), 200)
+	if p := f.a.state.Pairings[pair]; !p.Files || !p.NativePermissions.WebAccess || p.NativePermissions.AllowSubagents {
+		t.Fatal("omitted subagent setting changed file or web access")
+	}
+	rejected := object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{"nativePermissions": map[string]bool{"allowSubagents": true}}, true), 400)
+	if rejected["error"].(map[string]any)["code"] != "subagents_unavailable" {
+		t.Fatal(rejected)
+	}
+	var old Pairing
+	if err := json.Unmarshal([]byte(`{"files":true,"nativePermissions":{"webAccess":true}}`), &old); err != nil ||
+		old.NativePermissions.AllowSubagents || !old.NativePermissions.WebAccess || !old.Files {
+		t.Fatal("older connection did not load with subagents off", err)
+	}
+	// A stored grant from a newer release must fail closed here and be revocable.
+	f.a.mu.Lock()
+	err := f.a.update(func(s *State) error {
+		s.Pairings[pair].NativePermissions.AllowSubagents = true
+		return nil
+	})
+	f.a.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := map[string]string{}
+	for _, provider := range []string{"codex", "claude", "opencode"} {
+		session := object(t, f.req("POST", "/v2/conversations", origin, pair, lease,
+			map[string]string{"provider": provider, "mode": "restricted"}, false), 201)["id"].(string)
+		job := object(t, f.req("POST", "/v2/conversations/"+session+"/turns", origin, pair, lease,
+			map[string]string{"prompt": "hello", "idempotencyKey": "subagent-revoke-" + provider}, false), 202)["id"].(string)
+		if !f.a.state.Conversations[session].Plan.NativePermissions.AllowSubagents {
+			t.Fatalf("%s plan omitted the connection policy", provider)
+		}
+		jobs[session] = job
+	}
+	object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{"nativePermissions": map[string]bool{"webAccess": true, "allowSubagents": false}}, true), 200)
+	for session, job := range jobs {
+		if got := findJob(&f.a.state, job); got.Status != "cancelled" || got.Code != "native_permissions_changed" ||
+			f.a.state.Conversations[session].Status != "closed" {
+			t.Fatal("subagent revocation left an active job or conversation")
+		}
+	}
+	if p := f.a.state.Pairings[pair]; !p.Files || !p.NativePermissions.WebAccess || p.NativePermissions.AllowSubagents {
+		t.Fatal("subagent revocation changed file or web access")
 	}
 }
 
@@ -85,6 +137,9 @@ func TestNativeShellAndWebAreIndependent(t *testing.T) {
 	}
 	args := claudeAccessArgs(claudeArgs(ExecutionTarget{}, "session"), "{}", t.TempDir(), access, false)
 	var settings struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
 		Sandbox struct {
 			Enabled                  bool `json:"enabled"`
 			FailIfUnavailable        bool `json:"failIfUnavailable"`
@@ -96,11 +151,23 @@ func TestNativeShellAndWebAreIndependent(t *testing.T) {
 		} `json:"sandbox"`
 	}
 	for i, arg := range args {
-		if arg == "--settings" {
+		switch arg {
+		case "--settings":
 			if err := json.Unmarshal([]byte(args[i+1]), &settings); err != nil {
 				t.Fatal(err)
 			}
+		case "--tools", "--allowedTools":
+			if strings.Contains(args[i+1], "Agent") || !strings.Contains(args[i+1], "WebSearch") || !strings.Contains(args[i+1], "WebFetch") {
+				t.Fatalf("unexpected Claude web allowlist: %s", args[i+1])
+			}
+		case "--disallowedTools":
+			if !strings.Contains(args[i+1], "Agent") {
+				t.Fatalf("Claude did not explicitly exclude Agent: %s", args[i+1])
+			}
 		}
+	}
+	if len(settings.Permissions.Deny) != 1 || settings.Permissions.Deny[0] != "Agent" {
+		t.Fatalf("Claude did not deny Agent: %+v", settings.Permissions)
 	}
 	if !settings.Sandbox.Enabled || !settings.Sandbox.FailIfUnavailable || settings.Sandbox.AllowUnsandboxedCommands || !settings.Sandbox.Network.Strict || len(settings.Sandbox.Network.Allowed) != 0 || strings.Contains(strings.Join(args, " "), "WebFetch(domain:") {
 		t.Fatal("Claude shell approvals widened the network policy")
@@ -151,7 +218,7 @@ func TestCodexLaunchKeepsOnlyReviewedIntegration(t *testing.T) {
 			configureCodexAccess(initial, access)
 			initial["mcp_servers"] = map[string]any{"docs": approvedServer, "other": map[string]any{"url": "https://other.example/mcp"}}
 			thread := map[string]any{"model": "fixture", "modelProvider": "openai", "cwd": dir, "approvalPolicy": "never",
-				"activePermissionProfile": map[string]any{"id": "wdc"}, "thread": map[string]any{"id": "wdc-thread"}}
+				"activePermissionProfile": map[string]any{"id": "wdc"}, "thread": map[string]any{"id": "wdc-thread", "ephemeral": true}}
 			rpc, _ := scriptedRPC(t, map[string]any{}, account, map[string]any{"config": initial}, map[string]any{"data": []any{}})
 			rpc.spawn = func(launch map[string]any) (*nativeRPC, error) {
 				servers := launch["mcp_servers"].(map[string]any)

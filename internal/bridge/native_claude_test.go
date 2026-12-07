@@ -110,7 +110,7 @@ func claudeFixtureMain() {
 			len(granted.Servers) != 1 || granted.Servers["reviewed"]["url"] != "https://example.test/reviewed" {
 			os.Exit(95)
 		}
-	} else if value("--tools") != "" || value("--disallowedTools") != "mcp__*" {
+	} else if value("--tools") != "" || value("--disallowedTools") != "Agent,mcp__*" {
 		os.Exit(95)
 	}
 	dir, _ := os.Getwd()
@@ -119,15 +119,38 @@ func claudeFixtureMain() {
 	scanner.Buffer(make([]byte, 4096), 2<<20)
 	for scanner.Scan() {
 		var message struct {
-			Type    string `json:"type"`
-			Session string `json:"session_id"`
+			Type      string `json:"type"`
+			Session   string `json:"session_id"`
+			RequestID string `json:"request_id"`
+			Request   struct {
+				Subtype string `json:"subtype"`
+			} `json:"request"`
 			Message struct {
 				Role    string        `json:"role"`
 				Content []claudeBlock `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &message) != nil || message.Session != id || message.Type != "user" || message.Message.Role != "user" || len(message.Message.Content) == 0 {
+		if json.Unmarshal(scanner.Bytes(), &message) != nil {
 			os.Exit(96)
+		}
+		if message.Type == "control_request" && message.Request.Subtype == "get_settings" {
+			var settings map[string]any
+			if json.Unmarshal([]byte(value("--settings")), &settings) != nil {
+				os.Exit(96)
+			}
+			if mode == "managed-agent" {
+				settings["permissions"] = map[string]any{"allow": []string{"Agent"}}
+			}
+			emit(map[string]any{"type": "control_response", "response": map[string]any{
+				"subtype": "success", "request_id": message.RequestID, "response": map[string]any{"effective": settings},
+			}})
+			continue
+		}
+		if message.Session != id || message.Type != "user" || message.Message.Role != "user" || len(message.Message.Content) == 0 {
+			os.Exit(96)
+		}
+		if mode == "managed-agent" {
+			_ = os.WriteFile(filepath.Join(root, "agent-policy-prompt-received"), nil, 0600)
 		}
 		prompt := message.Message.Content[0].Text
 		prompts = append(prompts, prompt)
@@ -334,6 +357,7 @@ func TestClaudeProtocolAndIsolationFailures(t *testing.T) {
 	for _, tc := range []struct{ mode, code string }{
 		{"badtools", "native_isolation_unavailable"},
 		{"badmcp", "native_isolation_unavailable"},
+		{"managed-agent", "subagent_policy_unavailable"},
 		{"cross", "native_protocol_error"},
 		{"progress-cross", "native_protocol_error"},
 		{"progress-missing", "native_protocol_error"},
@@ -349,7 +373,7 @@ func TestClaudeProtocolAndIsolationFailures(t *testing.T) {
 		{"oversized", "invalid_model_output"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			f, _ := claudeFixture(t)
+			f, root := claudeFixture(t)
 			origin := "https://chat.example"
 			token, pair := f.pair(t, "chat", origin, "alice", true)
 			lease := f.lease(t, origin, token)
@@ -362,6 +386,11 @@ func TestClaudeProtocolAndIsolationFailures(t *testing.T) {
 			job := waitClaudeJob(t, f, id, func(j *Job) bool { return terminal(j.Status) })
 			if job.Status != "failed" || job.Code != tc.code {
 				t.Fatalf("unsafe or incorrect completion: %+v", job)
+			}
+			if tc.mode == "managed-agent" {
+				if _, err := os.Stat(filepath.Join(root, "agent-policy-prompt-received")); !os.IsNotExist(err) || job.Execution != nil {
+					t.Fatal("unverified Agent deny reached inference")
+				}
 			}
 			if strings.Contains(job.Diagnostic, "foreign-session-private") || strings.Contains(job.Diagnostic, "parent-tool-private") {
 				t.Fatal("protocol diagnostic retained raw session or tool identity", job.Diagnostic)

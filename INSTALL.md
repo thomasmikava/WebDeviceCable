@@ -1,6 +1,6 @@
 # Install the WebDeviceCable community test release
 
-Download only from [WebDeviceCable releases](https://github.com/thomasmikava/WebDeviceCable/releases). This is an early release for people who know the maintainer. macOS apps have ad-hoc signatures; Windows executables and macOS installers have no trusted publisher certificate. There is no notarization. No developer name or email is embedded as a signing identity.
+Download only from [WebDeviceCable releases](https://github.com/thomasmikava/WebDeviceCable/releases). Releases made with the Developer ID workflow include Apple-notarized macOS downloads. Earlier community downloads use ad-hoc app signatures and unsigned macOS installers. Community Windows installers are unsigned.
 
 ## Choose a download
 
@@ -42,7 +42,7 @@ Native inference consumes your installed client's subscription allowance. The fi
 
 ## Update or uninstall
 
-This community release uses **manual updates** and makes no automatic update checks. Quit WDC, download the next release and install over the existing application. Preserve its private data directory so connections, permissions and replay protection stay intact. Replacing a binary must never restore old application data or replay an uncertain request.
+The notarized Mac release checks for signed updates by default. Install it once to switch from an earlier manual-update build. Windows, Linux and earlier community builds use manual updates. To update manually, quit WDC, download the next release and install it over the existing application. Preserve its private data directory so connections, permissions and replay protection stay intact.
 
 On macOS, remove the application to uninstall. Windows supports Installed Apps or the bundled `Uninstall.cmd`; Linux provides `uninstall.sh`. Uninstall deliberately retains private settings and history. Do not delete the data directory merely to retry failed work.
 

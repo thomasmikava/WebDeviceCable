@@ -15,7 +15,7 @@ WDC runs on **macOS, Windows and Linux**. It supports streaming text, structured
 
 WDC stays in your menu bar or system tray. Closing its control panel keeps it running; **Quit WebDeviceCable** stops it. Settings → **Run test** checks the connection without calling an AI model.
 
-The community test release uses ad-hoc macOS signing, unsigned Windows binaries and **manual updates**. See the installation guide for OS approval steps. Native AI execution on Windows/Linux is still being tested by early users.
+The Developer ID releases include notarized Mac downloads with automatic updates. Windows, Linux and earlier community Mac builds use manual updates. See the installation guide for OS approval steps. Native AI execution on Windows/Linux is still being tested by early users.
 
 ## Add WDC to your app
 

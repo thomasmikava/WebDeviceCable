@@ -15,10 +15,11 @@ import (
 
 // NativePermissions is an owner grant. Website requests can only suggest web access.
 type NativePermissions struct {
-	WebAccess    bool                          `json:"webAccess,omitempty"`
-	ShellFolder  string                        `json:"shellFolder,omitempty"`
-	ShellNetwork bool                          `json:"shellNetwork,omitempty"`
-	Integrations map[string][]IntegrationGrant `json:"integrations,omitempty"`
+	WebAccess      bool                          `json:"webAccess,omitempty"`
+	AllowSubagents bool                          `json:"allowSubagents,omitempty"`
+	ShellFolder    string                        `json:"shellFolder,omitempty"`
+	ShellNetwork   bool                          `json:"shellNetwork,omitempty"`
+	Integrations   map[string][]IntegrationGrant `json:"integrations,omitempty"`
 }
 
 type IntegrationGrant struct {
@@ -174,18 +175,31 @@ func (a *App) validateNativePermissions(p NativePermissions, folders []FolderGra
 
 func nativePermissionMode(mode string) bool { return mode == "app-tools" || mode == "workspace" }
 
-func (a *App) cancelNativePermissionWork(s *State, pairing string) {
+func (a *App) cancelNativePermissionWork(s *State, pairing string, subagentsChanged bool) {
 	const code = "native_permissions_changed"
+	affected := func(plan *ExecutionPlan, kind, mode string) bool {
+		if subagentsChanged && plan != nil {
+			program, _ := a.program(plan.Provider)
+			if program.controlsSubagents() {
+				return true
+			}
+		}
+		return kind == "text" && nativePermissionMode(mode)
+	}
 	for _, c := range s.Conversations {
-		if c.PairingID == pairing && c.Status == "open" && c.Plan != nil && c.Plan.Kind == "text" && nativePermissionMode(c.Mode) {
+		if c.PairingID == pairing && c.Status == "open" && c.Plan != nil && affected(c.Plan, c.Plan.Kind, c.Mode) {
 			c.Status, c.Code, c.UpdatedAt = "closed", code, a.now()
 		}
 	}
 	for _, j := range s.Jobs {
-		if j.PairingID == pairing && !terminal(j.Status) && jobKind(j) == "text" && nativePermissionMode(j.Request.Mode) {
+		if j.PairingID == pairing && !terminal(j.Status) && affected(j.Plan, jobKind(j), j.Request.Mode) {
 			finish(j, "cancelled", code, "Native permissions changed. Start a new request.", a.now())
 		}
 	}
+}
+
+func (p AIProgram) controlsSubagents() bool {
+	return p.Type == "codex" || p.Type == "claude" || p.Type == "opencode"
 }
 
 type nativeAccess struct {
@@ -207,6 +221,12 @@ func (a *App) nativeAccessForJob(job string, program AIProgram) (nativeAccess, e
 	pairing := a.state.Pairings[j.PairingID]
 	if pairing == nil {
 		return nativeAccess{}, context.Canceled
+	}
+	if policy.AllowSubagents != pairing.NativePermissions.AllowSubagents {
+		return nativeAccess{}, context.Canceled
+	}
+	if policy.AllowSubagents {
+		return nativeAccess{}, fail(503, "subagents_unavailable", "WDC cannot yet apply this connection’s permissions to child sessions or stop them with the parent. Turn off Allow subagents in Connection Access.")
 	}
 	if nativePermissionMode(j.Request.Mode) && jobKind(j) == "text" && !policy.equal(pairing.NativePermissions.forProgram(program.ID)) {
 		return nativeAccess{}, context.Canceled
