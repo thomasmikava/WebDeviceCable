@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,7 +168,7 @@ func claudePolicyDirectory(dir string) error {
 }
 
 func claudeArgs(target ExecutionTarget, id string) []string {
-	args := []string{"--safe-mode", "--restricted", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence", "--session-id", id, "--tools", "", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--setting-sources", "", "--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false}`, "--system-prompt", "You are a helpful assistant. Use only the conversation inputs supplied here. No local tools or files are available."}
+	args := []string{"--safe-mode", "--restricted", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence", "--session-id", id, "--tools", "", "--disallowedTools", "Agent,mcp__*", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--setting-sources", "", "--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false,"permissions":{"deny":["Agent"]}}`, "--system-prompt", "You are a helpful assistant. Use only the conversation inputs supplied here. No local tools or files are available."}
 	if target.Model != "" {
 		args = append(args, "--model", target.Model)
 	}
@@ -202,6 +203,54 @@ func claudeInput(turn *conversationTurn, session string) any {
 
 func blockedClaudeTool(block claudeBlock, access nativeAccess, adapter bool) bool {
 	return (block.Type == "tool_use" || block.Type == "server_tool_use") && !claudeAllowedTool(block.Name, access, adapter)
+}
+
+func verifyClaudeSubagentPolicy(ctx context.Context, process *nativeRPC, session string) error {
+	const id = "wdc-subagent-settings"
+	unavailable := fail(503, "subagent_policy_unavailable", "Claude Code could not confirm the effective Agent deny rule. Update Claude Code or review its managed settings.")
+	if err := process.send(map[string]any{"type": "control_request", "request_id": id, "request": map[string]string{"subtype": "get_settings"}}); err != nil {
+		return unavailable
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return unavailable
+		case packet := <-process.packets:
+			if packet.Err != nil {
+				return unavailable
+			}
+			var event struct {
+				Type    string          `json:"type"`
+				Subtype string          `json:"subtype"`
+				Session string          `json:"session_id"`
+				Parent  json.RawMessage `json:"parent_tool_use_id"`
+				Reply   struct {
+					ID      string `json:"request_id"`
+					Subtype string `json:"subtype"`
+					Result  struct {
+						Effective struct {
+							Permissions struct {
+								Deny []string `json:"deny"`
+							} `json:"permissions"`
+						} `json:"effective"`
+					} `json:"response"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(packet.Data, &event) != nil {
+				return unavailable
+			}
+			if event.Session != "" && event.Session != session || len(event.Parent) != 0 && string(event.Parent) != "null" {
+				return fail(503, "native_protocol_error", "Claude Code returned an event from another session.")
+			}
+			if event.Type == "system" && event.Subtype == "ui_invalidate" {
+				continue
+			}
+			if event.Type == "control_response" && event.Reply.ID == id && event.Reply.Subtype == "success" && slices.Contains(event.Reply.Result.Effective.Permissions.Deny, "Agent") {
+				return nil
+			}
+			return unavailable
+		}
+	}
 }
 
 type claudeBlock struct {
@@ -456,6 +505,13 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 		return
 	}
 	defer process.close()
+	policyCtx, stopPolicy := context.WithTimeout(first.Run.ctx, 10*time.Second)
+	err = verifyClaudeSubagentPolicy(policyCtx, process, id)
+	stopPolicy()
+	if err != nil {
+		failRun(err)
+		return
+	}
 	initialized := false
 	idle := time.NewTimer(time.Hour)
 	if !idle.Stop() {

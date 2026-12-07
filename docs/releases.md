@@ -13,7 +13,7 @@ npm ci --ignore-scripts
 BRIDGE_GO=go python3 scripts/package.py --target darwin/arm64
 ```
 
-Select any of the six documented targets. Windows and Linux can be cross-compiled; the macOS launcher requires a macOS build host. Packages use the WebDeviceCable name. Source/configuration directories and protocol identifiers retain their existing names for compatibility. All output is local under `dist`; no script publishes, uploads a release, commits or installs an application. Preview builds have automatic updates disabled and cannot install official updates.
+Select any of the six documented targets. Windows and Linux can be cross-compiled; the macOS launcher requires a macOS build host. Packages use the WebDeviceCable name. Source/configuration directories and protocol identifiers retain their existing names for compatibility. The packaging script writes local output under `dist`. Preview builds have automatic updates disabled and cannot install official updates.
 
 Downloads use readable OS/processor names: `Windows-x64-Setup.exe` (Intel/AMD), `Windows-ARM64-Setup.exe`, `macOS-Intel.pkg` / `.zip`, `macOS-Apple-Silicon.pkg` / `.zip`, and `Linux-x64.tar.gz` / `Linux-ARM64.tar.gz`. Each starts with `WebDeviceCable-VERSION-`. Go target arguments and embedded target IDs retain `amd64`, `arm64` and `darwin`; those internal names no longer appear in new download filenames. Do not rename or replace previously published release assets.
 
@@ -39,6 +39,41 @@ Build all six targets on macOS, where Xcode tools provide both native launcher a
 Upload only the eight downloads listed above, `INSTALL.md`, `build-manifest.json`, `RELEASE_PUBLIC_KEY.pem`, `SHA256SUMS` and `SHA256SUMS.sig` to a **draft prerelease** tagged `vVERSION`. Do not upload staging folders, local caches or private keys. The npm packages are already distributed independently; this release does not republish them. Check the final download list and publish the prerelease when ready to invite testers. Keep Windows/Linux native-provider and clean-machine browser checks explicitly pending for [early-user testing](testing.md). The separate signed stable channel still requires its native acceptance checks below.
 
 The [website](https://thomasmikava.github.io/WebDeviceCable/) links the latest release that is not a pre-release. Publishing, promoting, editing or deleting a release rebuilds it; the build fails, and the previous site stays up, if any of the six installers or `SHA256SUMS` is missing. To rebuild by hand, run `gh workflow run pages.yml --ref main`. `npm run preview:site` shows it locally from the saved release data in `scripts/testdata/`.
+
+## Notarized desktop release with Mac automatic updates
+
+This workflow distributes Developer ID-signed Apple silicon and Intel packages and ZIPs with automatic updates. Windows and Linux use manual updates. The release includes an Ed25519-signed checksum list and signed update metadata. Each Mac architecture has a signed Sparkle feed and a separate app-only update ZIP.
+
+1. Push a fresh `vMAJOR.MINOR.PATCH` tag whose version matches `package.json`. Dispatch the draft workflow from `main`. GitHub Actions builds all six targets, saves the eight downloads and checksums as a 30-day Actions artifact, and creates the GitHub draft. Copy the run ID from the workflow summary.
+
+   ```sh
+   gh workflow run release-draft.yml --ref main -f tag=vVERSION
+   ```
+
+2. On the Mac, use a clean checkout of that tag and authenticate `gh` locally with permission to read the Actions run and manage releases. Install Xcode command-line tools, Python 3.12+, Node.js, and 7-Zip (`brew install sevenzip`). Select your installed **Developer ID Application** and **Developer ID Installer** identities, the existing `notarytool` Keychain profile, and the existing community checksum private key. Set these variables locally.
+
+   ```sh
+   export WDC_SIGN_IDENTITY='Developer ID Application: NAME (TEAMID)'
+   export WDC_INSTALLER_IDENTITY='Developer ID Installer: NAME (TEAMID)'
+   export WDC_NOTARY_PROFILE='your-existing-profile'
+   export WDC_COMMUNITY_RELEASE_KEY='/private/location/community-release-private.pem'
+   export WDC_SPARKLE_KEY_FILE='/private/location/sparkle-ed25519.key'
+   python3 scripts/release-macos.py advance vVERSION --run-id RUN_ID --wait 120
+   ```
+
+   Set `WDC_NOTARY_KEYCHAIN` only if the profile is in a specific Keychain. Keep the two signing keys backed up privately and reuse the same keys for the next release. GitHub uses the committed public keys to build the candidate and a scoped token to create the draft.
+
+3. Rerun `python3 scripts/release-macos.py advance vVERSION --wait 120` after a timeout or restart. The default private store is `~/Library/Application Support/WebDeviceCable/Releases/vVERSION`. Use `--state-dir /absolute/private/directory` before the command to select another persistent owner-only store, and keep it for the life of the release. Both signed installers are saved and hashed before submission. `release.json` records the draft, Actions run, submitted hashes, and Apple IDs. On an interrupted submission, the command looks up the unique saved filename in Apple history. If Apple has no record of the upload, `advance --retry-missing` resends the original bytes. If history has duplicate entries, select the matching Apple submission with `advance --recover-id arm64=UUID` or `advance --recover-id amd64=UUID`. Keep the original signed installers and Apple logs even after the stapled copies are ready.
+
+4. Once Apple accepts both submissions, `advance` checks the logs against the original hashes, staples copies, runs Gatekeeper for both packages and apps, and signs the final checksums and update feeds. Then publish from the Mac.
+
+   ```sh
+   python3 scripts/release-macos.py publish vVERSION
+   ```
+
+   The command verifies the draft assets before making the tag the latest release. It then downloads each public link and checks its SHA-256. Rerun `publish` to resume a partial upload, or `verify` to retry the public checks. If a draft asset differs from the verified copy, the command stops for review. Read Apple diagnostics in the saved `notary-*.json` files.
+
+[Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) · [GitHub draft releases](https://cli.github.com/manual/gh_release_create)
 
 ## Signing keys
 

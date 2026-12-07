@@ -389,6 +389,9 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			in.Folders = &folders
 		}
 		if in.NativePermissions != nil {
+			if in.NativePermissions.AllowSubagents && !pairing.NativePermissions.AllowSubagents {
+				return fail(400, "subagents_unavailable", "Subagents are unavailable until WDC can apply the connection’s permissions to child sessions and stop them with the parent.")
+			}
 			if !in.NativeLocalProgramsAccepted && in.NativePermissions.addsLocalIntegration(pairing.NativePermissions) {
 				return fail(400, "native_local_consent_required", "Approve local integrations with your OS account access before saving.")
 			}
@@ -450,8 +453,9 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 				a.replaceFolderGrants(s, p, *in.Folders)
 			}
 			if in.NativePermissions != nil && !p.NativePermissions.equal(*in.NativePermissions) {
+				subagentsChanged := p.NativePermissions.AllowSubagents != in.NativePermissions.AllowSubagents
 				p.NativePermissions = *in.NativePermissions
-				a.cancelNativePermissionWork(s, id)
+				a.cancelNativePermissionWork(s, id, subagentsChanged)
 			}
 			if in.Actions != nil {
 				p.Actions = grants

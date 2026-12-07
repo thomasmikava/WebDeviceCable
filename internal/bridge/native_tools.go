@@ -178,7 +178,7 @@ func claudeAccessArgs(base []string, config, dir string, access nativeAccess, ad
 		"disableBundledSkills": true, "claudeMdExcludes": []string{"**"},
 		"enabledPlugins": map[string]bool{"cc-plugin-agents-md@builtin": false},
 		"pluginConfigs":  map[string]any{"cc-plugin-agents-md@builtin": map[string]any{"options": map[string]string{"instructionFiles": "managed-only"}}},
-		"permissions":    map[string]any{"deny": []string{"Agent(web-fetch)"}},
+		"permissions":    map[string]any{"deny": []string{"Agent"}},
 	}
 	if len(access.claudeServerPolicy) != 0 {
 		settings["disableClaudeAiConnectors"] = false

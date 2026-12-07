@@ -31,7 +31,7 @@ func scriptedRPC(t *testing.T, results ...any) (*nativeRPC, *writeCloseBuffer) {
 	return rpc, out
 }
 func TestCodexIsolationHandshake(t *testing.T) {
-	for _, test := range []string{"safe", "api-key", "missing-profile", "additional-root", "managed-tools", "inherited-instructions", "managed-mcp"} {
+	for _, test := range []string{"safe", "api-key", "missing-profile", "additional-root", "managed-tools", "inherited-instructions", "managed-mcp", "agents-enabled", "legacy-flag", "v2-flag", "missing-agent-policy", "persisted-thread"} {
 		t.Run(test, func(t *testing.T) {
 			dir := "/private/wdc/run"
 			config := codexConfig(dir, false)
@@ -39,7 +39,7 @@ func TestCodexIsolationHandshake(t *testing.T) {
 			effective["mcp_servers"] = map[string]any{"inherited": map[string]any{"enabled": true}}
 			effective["plugins"] = map[string]any{"plugin": map[string]any{"enabled": true}}
 			account := map[string]any{"account": map[string]any{"type": "chatgpt", "email": "owner@example.test"}}
-			thread := map[string]any{"model": "native-model", "modelProvider": "openai", "cwd": dir, "approvalPolicy": "never", "instructionSources": []any{}, "sandbox": map[string]any{"networkAccess": false}, "activePermissionProfile": map[string]any{"id": "wdc"}, "thread": map[string]any{"id": "private-native-thread"}}
+			thread := map[string]any{"model": "native-model", "modelProvider": "openai", "cwd": dir, "approvalPolicy": "never", "instructionSources": []any{}, "sandbox": map[string]any{"networkAccess": false}, "activePermissionProfile": map[string]any{"id": "wdc"}, "thread": map[string]any{"id": "private-native-thread", "ephemeral": true}}
 			switch test {
 			case "api-key":
 				account["account"] = map[string]any{"type": "apiKey"}
@@ -51,6 +51,8 @@ func TestCodexIsolationHandshake(t *testing.T) {
 				effective["features"].(map[string]any)["shell_tool"] = true
 			case "inherited-instructions":
 				thread["instructionSources"] = []any{"/private/user/AGENTS.md"}
+			case "persisted-thread":
+				thread["thread"].(map[string]any)["path"] = "/private/rollout.jsonl"
 			}
 			rpc, out := scriptedRPC(t, map[string]any{}, account, map[string]any{"config": effective}, map[string]any{"data": []any{map[string]any{"skills": []any{map[string]any{"path": "/private/skill/SKILL.md"}}}}}, thread)
 			rpc.spawn = func(configuration map[string]any) (*nativeRPC, error) {
@@ -58,8 +60,17 @@ func TestCodexIsolationHandshake(t *testing.T) {
 				for _, key := range []string{"mcp_servers", "plugins", "apps", "skills"} {
 					isolated[key] = configuration[key]
 				}
-				if test == "managed-mcp" {
+				switch test {
+				case "managed-mcp":
 					isolated["mcp_servers"] = map[string]any{"inherited": map[string]any{"enabled": true}}
+				case "agents-enabled":
+					isolated["agents"] = map[string]any{"enabled": true}
+				case "legacy-flag":
+					isolated["features"].(map[string]any)["multi_agent"] = true
+				case "v2-flag":
+					isolated["features"].(map[string]any)["multi_agent_v2"] = true
+				case "missing-agent-policy":
+					delete(isolated["features"].(map[string]any), "multi_agent_v2")
 				}
 				fresh, _ := scriptedRPC(t, map[string]any{}, account, map[string]any{"config": isolated}, thread)
 				fresh.input = out
@@ -71,6 +82,12 @@ func TestCodexIsolationHandshake(t *testing.T) {
 				if err == nil {
 					t.Fatal("unsafe configuration accepted")
 				}
+				switch test {
+				case "agents-enabled", "legacy-flag", "v2-flag", "missing-agent-policy":
+					if api, ok := err.(*apiError); !ok || api.Code != "subagent_policy_unavailable" || strings.Contains(out.String(), "thread/start") {
+						t.Fatalf("unverified subagent policy reached execution: %v", err)
+					}
+				}
 				return
 			}
 			if err != nil || result.Model != "native-model" || identity == "" {
@@ -80,12 +97,18 @@ func TestCodexIsolationHandshake(t *testing.T) {
 			var request struct {
 				Method string `json:"method"`
 				Params struct {
-					Config map[string]any `json:"config"`
+					Config    map[string]any `json:"config"`
+					Ephemeral bool           `json:"ephemeral"`
 				} `json:"params"`
 			}
 			_ = json.Unmarshal([]byte(lines[len(lines)-1]), &request)
 			if request.Method != "thread/start" || request.Params.Config["mcp_servers"].(map[string]any)["inherited"].(map[string]any)["enabled"] != false {
 				t.Fatal("inherited MCP was not disabled")
+			}
+			features := request.Params.Config["features"].(map[string]any)
+			if !request.Params.Ephemeral || request.Params.Config["agents"].(map[string]any)["enabled"] != false ||
+				features["multi_agent"] != false || features["multi_agent_v2"] != false {
+				t.Fatal("Codex did not request a temporary thread with subagents off")
 			}
 			if !strings.Contains(out.String(), `"enabled":false`) || strings.Contains(out.String(), "account/login") {
 				t.Fatal("unsafe native setup")

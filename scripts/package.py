@@ -83,16 +83,22 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--release',action='store_true',help='Require publisher signing and update trust configuration')
     mode.add_argument('--community',action='store_true',help='Manual updates, ad-hoc macOS signing, unsigned Windows binaries')
+    mode.add_argument('--macos-updates-candidate',action='store_true',
+                      help='Build update-enabled Mac apps for local Developer ID signing; other targets use manual updates')
     parser.add_argument('--out-dir',type=Path,default=OUT,help='Keep release artifacts in a separate directory')
     args=parser.parse_args()
     targets=args.target or TARGETS
     compiler=nsis_compiler() if any(t.startswith('windows/') for t in targets) else None
     out=args.out_dir.resolve()
-    distribution='official' if args.release else 'community' if args.community else 'unsigned-preview'
+    distribution='official' if args.release else 'macos-updates' if args.macos_updates_candidate else 'community' if args.community else 'unsigned-preview'
     pub=''
-    if args.community:
+    if args.community or args.macos_updates_candidate:
         pub=require('WDC_RELEASE_PUBLIC_KEY')
         if len(base64.b64decode(pub,validate=True)) != 32: raise SystemExit('WDC_RELEASE_PUBLIC_KEY must encode 32 bytes.')
+    if args.macos_updates_candidate:
+        sparkle_public_key=(ROOT/'keys'/'sparkle-update.pub').read_text().strip()
+        if len(base64.b64decode(sparkle_public_key,validate=True)) != 32:
+            raise SystemExit('The committed Sparkle public key must encode 32 bytes.')
     source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     if args.release:
         pub=require('WDC_RELEASE_PUBLIC_KEY')
@@ -111,6 +117,9 @@ def main():
     produced=[]
     for target in targets:
         system,arch=target.split('/')
+        updates=args.release or args.macos_updates_candidate and system=='darwin'
+        community=args.community or args.macos_updates_candidate and not updates
+        target_distribution='official' if updates else 'community' if community else 'unsigned-preview'
         stem=f'WebDeviceCable-{VERSION}-{system}-{arch}'
         download=f'WebDeviceCable-{VERSION}-{DOWNLOAD_NAMES[target]}'
         stage=out/'staging'/stem
@@ -120,8 +129,8 @@ def main():
         binary=stage/('WebDeviceCable.exe' if system=='windows' else 'WebDeviceCable')
         base=[os.environ.get('BRIDGE_GO','go'),'build','-trimpath']
         flags=f'-s -w -X main.version={VERSION}'
-        if args.release: flags+=f' -X main.official=true -X main.releasePublicKey={require("WDC_RELEASE_PUBLIC_KEY")}'
-        if args.community: flags+=f' -X main.community=true'
+        if updates: flags+=f' -X main.official=true -X main.releasePublicKey={pub}'
+        if community: flags+=f' -X main.community=true'
         run(base+['-ldflags='+flags,'-o',binary,'./cmd/webdevicecable'],env)
         for name in ['LICENSE','THIRD_PARTY_NOTICES.md','README.md','PRIVACY.md','CONTRIBUTING.md','SECURITY.md','INSTALL.md']:
             if (ROOT/name).exists(): shutil.copy(ROOT/name,stage)
@@ -130,25 +139,25 @@ def main():
         example=stage/'examples'/'server.mjs';example.write_text(example.read_text().replace('../internal/bridge/web/','../sdk/'))
         shutil.copytree(ROOT/'docs',stage/'docs')
         shutil.copy(ROOT/'examples'/'config.yaml',stage/'config.example.yaml')
-        (stage/'build-manifest.json').write_text(json.dumps(dict(name='WebDeviceCable',version=VERSION,target=target,distribution=distribution,protocolVersion=2,stateVersion=1,sourceCommit=source_commit,automaticUpdates=bool(args.release),releasePublicKey=pub),indent=2)+'\n')
+        (stage/'build-manifest.json').write_text(json.dumps(dict(name='WebDeviceCable',version=VERSION,target=target,distribution=target_distribution,protocolVersion=2,stateVersion=1,sourceCommit=source_commit,automaticUpdates=updates,releasePublicKey=pub),indent=2)+'\n')
         if system=='darwin':
             app=stage/'WebDeviceCable.app'/'Contents'
             (app/'MacOS').mkdir(parents=True);(app/'Resources').mkdir()
             shutil.copy(binary,app/'Resources'/'WebDeviceCable')
             shutil.copy(ROOT/'internal'/'bridge'/'web'/'logo.svg',app/'Resources'/'status-icon.svg')
-            swift=['xcrun','swiftc','-parse-as-library','-O','-target',('arm64' if arch=='arm64' else 'x86_64')+'-apple-macos12.0','scripts/Launcher.swift','scripts/UpdateDriver.swift','-module-cache-path',str(cache/'swift-modules')]
+            swift=['xcrun','swiftc','-parse-as-library','-O','-target',('arm64' if arch=='arm64' else 'x86_64')+'-apple-macos12.0','scripts/Launcher.swift','scripts/UpdateDriver.swift','-module-cache-path',str(stage.parent/f'swift-modules-{arch}')]
             info=dict(CFBundleIdentifier='org.webdevicecable.local',CFBundleName='WebDeviceCable',CFBundleDisplayName='WebDeviceCable',CFBundleExecutable='wdc-launcher',CFBundleURLTypes=[dict(CFBundleURLName='WebDeviceCable connection',CFBundleURLSchemes=['webdevicecable'])],CFBundlePackageType='APPL',CFBundleShortVersionString=VERSION,CFBundleVersion=VERSION,LSMinimumSystemVersion='12.0',LSUIElement=True)
-            if args.release:
-                framework=sparkle()
+            if updates:
+                framework=sparkle().resolve()
                 (app/'Frameworks').mkdir();shutil.copytree(framework/'Sparkle.framework',app/'Frameworks'/'Sparkle.framework',symlinks=True)
                 swift+=['-F',str(framework),'-framework','Sparkle','-Xlinker','-rpath','-Xlinker','@executable_path/../Frameworks']
-                info.update(SUFeedURL=f'https://github.com/thomasmikava/WebDeviceCable/releases/latest/download/appcast-darwin-{arch}.xml',SUPublicEDKey=require('WDC_SPARKLE_PUBLIC_KEY'),SUEnableAutomaticChecks=False,SUAutomaticallyUpdate=False,SUSendProfileInfo=False,SURequireSignedFeed=True,SUVerifyUpdateBeforeExtraction=True)
+                info.update(SUFeedURL=f'https://github.com/thomasmikava/WebDeviceCable/releases/latest/download/appcast-darwin-{arch}.xml',SUPublicEDKey=sparkle_public_key if args.macos_updates_candidate else require('WDC_SPARKLE_PUBLIC_KEY'),SUEnableAutomaticChecks=False,SUAutomaticallyUpdate=False,SUSendProfileInfo=False,SURequireSignedFeed=True,SUVerifyUpdateBeforeExtraction=True)
             run(swift+['-o',str(app/'MacOS'/'wdc-launcher')])
             with (app/'Info.plist').open('wb') as handle: plistlib.dump(info,handle)
             if args.release:
                 run(['sh','scripts/sign-macos.sh',app.parent])
                 run(['codesign','--force','--options','runtime','--timestamp','--sign',require('WDC_SIGN_IDENTITY'),binary])
-            elif args.community:
+            elif args.community or args.macos_updates_candidate:
                 # Ad-hoc signatures need no name, email, certificate or Apple account.
                 for executable in [binary,app/'Resources'/'WebDeviceCable',app/'MacOS'/'wdc-launcher']:
                     run(['codesign','--force','--timestamp=none','--sign','-',executable])
@@ -196,8 +205,9 @@ def main():
             with tarfile.open(archive,'w:gz') as handle: handle.add(stage,arcname=stem)
             produced.append(archive)
         print(f'Built WebDeviceCable {target} ({distribution})',flush=True)
-    (out/'SHA256SUMS').write_text(checksums(produced+([] if args.community else list(OUT.glob('webdevicecable-sdk-*.tgz')))))
-    report=dict(name='WebDeviceCable',version=VERSION,targets=targets,distribution=distribution,sourceCommit=source_commit,automaticUpdates=bool(args.release),releasePublicKey=pub,artifacts=[p.name for p in produced],toolchain=subprocess.check_output([os.environ.get('BRIDGE_GO','go'),'version'],text=True).strip(),validation='See docs/validation.md and docs/testing.md. Native Windows/Linux provider execution awaits tester feedback.')
+    (out/'SHA256SUMS').write_text(checksums(produced+([] if args.community or args.macos_updates_candidate else list(OUT.glob('webdevicecable-sdk-*.tgz')))))
+    report=dict(name='WebDeviceCable',version=VERSION,targets=targets,distribution=distribution,sourceCommit=source_commit,automaticUpdates=bool(args.release or args.macos_updates_candidate),releasePublicKey=pub,artifacts=[p.name for p in produced],toolchain=subprocess.check_output([os.environ.get('BRIDGE_GO','go'),'version'],text=True).strip(),validation='See docs/validation.md and docs/testing.md. Native Windows/Linux provider execution awaits tester feedback.')
+    if args.macos_updates_candidate: report['automaticUpdateTargets']=[t for t in targets if t.startswith('darwin/')]
     (out/'build-manifest.json').write_text(json.dumps(report,indent=2)+'\n')
 
 if __name__=='__main__': main()

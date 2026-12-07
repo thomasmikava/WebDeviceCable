@@ -404,6 +404,11 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 				failRun(errors.New("cross-turn native event"))
 				return
 			}
+			switch p.Item.Type {
+			case "collabAgentToolCall", "collabToolCall", "subAgentActivity":
+				failRun(fail(403, "permission_denied", "Subagents are off for this connection."))
+				return
+			}
 
 			switch m.Method {
 			case "thread/tokenUsage/updated":
@@ -467,9 +472,6 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 						failRun(fail(403, "permission_denied", "This native integration has no connection grant."))
 						return
 					}
-				case "collabAgentToolCall", "collabToolCall":
-					failRun(fail(403, "permission_denied", "Native agent delegation is unavailable in this session."))
-					return
 				}
 			case "turn/completed":
 				if p.Turn.ID != started.Turn.ID {

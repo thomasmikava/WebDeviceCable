@@ -1,6 +1,6 @@
 # Updates
 
-Community test releases use manual updates. Settings identifies the build, disables automatic/check/install controls and links to GitHub downloads (including prereleases). They make no update-service requests and never install official updates, even if the retained preferences previously enabled them. Quit WDC and install the next community package over the existing application, preserving the same private data directory. See [installation](../INSTALL.md).
+Automatic Mac updates start with the notarized 0.2.10 installer. Install it once over an earlier Mac build to receive the next signed release. Windows, Linux and earlier Mac builds use manual updates. Quit WDC before a manual installation and keep the same private data directory. See [installation](../INSTALL.md).
 
 Official WebDeviceCable installations enable automatic updates by default. Settings → Updates provides the version, status, Check for updates, Update now and Automatic updates. Checks normally run daily while the app is running. Turning automatic updates off stops scheduled checks and installation; manual checks still work. Updates do not add an OS login service or keep WDC running after you quit it.
 
