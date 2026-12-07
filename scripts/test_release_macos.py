@@ -25,6 +25,7 @@ class Fixture:
         self.starter = None
         self.submissions = {}
         self.draft = True
+        self.draft_tag = "untagged-0500416f51425f02e0b9"
         self.latest = "v8.7.5"
         self.lost_response = False
         self.partial_upload = False
@@ -59,6 +60,7 @@ class Fixture:
         elif action == "view":
             return json.dumps({
                 "id": "pinned-draft", "tagName": self.tag, "isDraft": self.draft,
+                "url": f"https://github.com/{module.REPO}/releases/tag/{self.draft_tag if self.draft else self.tag}",
                 "isPrerelease": False, "assets": [self.metadata(name) for name in self.assets]
                 + ([self.starter] if self.starter else []),
             })
@@ -111,7 +113,7 @@ class Fixture:
         return {
             "name": name, "state": "uploaded", "size": len(self.assets[name]),
             "digest": "sha256:" + module.hashlib.sha256(self.assets[name]).hexdigest(),
-            "url": f"https://github.com/{module.REPO}/releases/download/{self.tag}/{name}",
+            "url": f"https://github.com/{module.REPO}/releases/download/{self.draft_tag if self.draft else self.tag}/{name}",
         }
 
     def notary(self, operation, *args):

@@ -171,7 +171,7 @@ class Release:
 
     def remote(self):
         return json.loads(self.gh(
-            "release", "view", self.tag, "--json", "id,tagName,isDraft,isPrerelease,assets",
+            "release", "view", self.tag, "--json", "id,tagName,isDraft,isPrerelease,url,assets",
         ))
 
     def pin(self, run_id):
@@ -477,12 +477,19 @@ class Release:
     def check_remote_assets(self, remote, require_all):
         expected = self.state["final"]
         assets = {}
+        download_tags = {self.tag}
+        if remote["isDraft"]:
+            # GitHub assigns a draft an untagged URL until it is published.
+            draft_tag = remote["url"].removeprefix(f"https://github.com/{REPO}/releases/tag/")
+            if re.fullmatch(r"untagged-[0-9a-f]{12,64}", draft_tag):
+                download_tags.add(draft_tag)
         for asset in remote["assets"]:
             name = asset["name"]
+            urls = {f"https://github.com/{REPO}/releases/download/{tag}/{name}" for tag in download_tags}
             if (name not in expected or name in assets or asset["state"] != "uploaded"
                     or asset["digest"] != f"sha256:{expected[name]}"
                     or asset["size"] != (self.final / name).stat().st_size
-                    or asset["url"] != f"https://github.com/{REPO}/releases/download/{self.tag}/{name}"):
+                    or asset["url"] not in urls):
                 raise ReleaseError(f"Unexpected or mismatched GitHub asset: {name}. Review the draft before publishing.")
             assets[name] = asset
         if require_all and assets.keys() != expected.keys():
