@@ -143,6 +143,12 @@ class Fixture:
         elif args[0] == "lipo":
             return "arm64" if "-darwin-arm64" in str(args[-1]) else "x86_64"
         elif args[0] == "pkgbuild":
+            args[-1].write_bytes(b"fixture component")
+        elif args[0] == "productbuild":
+            distribution = args[args.index("--distribution") + 1]
+            assert 'file="macos-installer.png"' in distribution.read_text()
+            assert (args[args.index("--resources") + 1] / "macos-installer.png").is_file()
+            assert "--sign" in args
             package = args[-1]
             package.write_bytes(b"fixture signing " + package.name.encode())
             self.signed[package.name] = package.read_bytes()

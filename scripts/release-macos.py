@@ -21,6 +21,8 @@ import uuid
 from xml.etree import ElementTree
 import zipfile
 
+from macos_installer import build_macos_installer
+
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "thomasmikava/WebDeviceCable"
@@ -302,8 +304,8 @@ class Release:
                 shutil.copytree(app, payload / app.name, symlinks=True)
                 # The unique upload name lets history recover a submission whose response was lost.
                 package = pending / f"{name}-{uuid.uuid4().hex}.pkg"
-                run("pkgbuild", "--root", payload.parent, "--identifier", f"org.webdevicecable.local.{arch}",
-                    "--version", self.version, "--install-location", "/", "--sign", installer, package, timeout=300)
+                build_macos_installer(lambda *argv: run(*argv, timeout=300),
+                                      payload.parent, package, arch, self.version, installer)
                 check_pkg(package, notarized=False)
                 package.chmod(0o400)
                 sync(package)
