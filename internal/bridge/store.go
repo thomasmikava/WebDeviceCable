@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -219,6 +220,9 @@ func Open(dir string) (*App, error) {
 		}
 	}
 	a.loginItem, a.loginReason = desktop.DetectLoginItem(abs)
+	if e := desktop.ApplyLoginDefault(a.loginItem, abs); e != nil {
+		log.Printf("Could not enable Start at login by default: %v", e)
+	}
 	success = true
 	return a, nil
 }

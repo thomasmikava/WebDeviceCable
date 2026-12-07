@@ -2,7 +2,9 @@
 
 Automatic Mac updates start with the notarized 0.2.10 installer. Install it once over an earlier Mac build to receive the next signed release. Windows, Linux and earlier Mac builds use manual updates. Quit WDC before a manual installation and keep the same private data directory. See [installation](../INSTALL.md).
 
-Official WebDeviceCable installations enable automatic updates by default. Settings → Updates provides the version, status, Check for updates, Update now and Automatic updates. Checks normally run daily while the app is running. Turning automatic updates off stops scheduled checks and installation; manual checks still work. Updates do not add an OS login service or keep WDC running after you quit it.
+Official WebDeviceCable installations enable automatic updates by default. Settings → Updates provides the version, status, Check for updates, Update now and Automatic updates. Checks normally run daily while the app is running. Turning automatic updates off stops scheduled checks and installation. Manual checks still work.
+
+The first launch after updating to 0.2.11 enables **Settings → This device → Start at login** on macOS, Windows, and Linux. You can turn it off independently of automatic updates, and future versions preserve that choice.
 
 Releases are selected from signed metadata using a pinned maintainer key. Windows/Linux downloads verify exact size and SHA-256; Windows additionally verifies Authenticode. macOS binds the expected version, URL and size to Sparkle's signed feed and verifies the archive signature and Apple code signing. There is no unsigned fallback. Wrong platforms, older metadata and downgrades are rejected. Updates requiring an incompatible state/protocol migration are manual.
 

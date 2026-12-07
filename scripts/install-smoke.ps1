@@ -7,7 +7,8 @@ $bridgeVersion = (Get-Content (Join-Path $PSScriptRoot '..\package.json') | Conv
 $bridgeStage = Join-Path $PSScriptRoot "..\dist\staging\WebDeviceCable-$bridgeVersion-windows-amd64"
 $bridgeInstaller = Join-Path $PSScriptRoot "..\dist\WebDeviceCable-$bridgeVersion-Windows-x64-Setup.exe"
 $bridgeData = Join-Path $env:APPDATA 'WebDeviceCable'
-if (Test-Path $bridgeData) { throw 'Installer smoke test requires an empty disposable WDC data directory.' }
+$bridgeStartup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\WebDeviceCable.vbs'
+if ((Test-Path $bridgeData) -or (Test-Path $bridgeStartup)) { throw 'Installer smoke test requires an empty disposable WDC data directory and startup slot.' }
 New-Item -ItemType Directory -Path $bridgeData | Out-Null
 $bridgeSentinel = Join-Path $bridgeData 'installer-smoke.keep'
 Set-Content $bridgeSentinel 'preserve settings and connections'
@@ -30,12 +31,36 @@ function Uninstall-App {
     & (Join-Path $bridgeDestination 'Uninstall.ps1')
     if ((Test-Path $bridgeKey) -or (Test-Path $bridgeDestination)) { throw 'Uninstallation left application registration/files.' }
     if (-not (Test-Path $bridgeSentinel)) { throw 'Uninstallation removed private data.' }
+    if (Test-Path $bridgeStartup) { throw 'Uninstallation left the startup script.' }
+}
+function Assert-Startup([bool]$Enabled) {
+    $bridgeRunner = Start-Process -FilePath (Join-Path $bridgeDestination 'WebDeviceCable Launcher.exe') -ArgumentList 'serve', '--port', '0' -PassThru
+    try {
+        $bridgeRuntime = Join-Path $bridgeData 'runner.json'
+        $bridgeDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path $bridgeRuntime) -and -not $bridgeRunner.HasExited -and [DateTime]::UtcNow -lt $bridgeDeadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not (Test-Path $bridgeRuntime)) { throw 'The installed Windows launcher did not start its runner.' }
+        if ((Test-Path $bridgeStartup) -ne $Enabled) { throw "Expected Start at login to be $Enabled." }
+        if ($Enabled -and -not ((Get-Content $bridgeStartup -Raw).Contains('WebDeviceCable Launcher.exe"" desktop --no-open'))) {
+            throw 'The startup script does not use quiet desktop mode.'
+        }
+    } finally {
+        if (-not $bridgeRunner.HasExited) {
+            & (Join-Path $bridgeDestination 'WebDeviceCable.exe') stop --if-running
+            if (-not $bridgeRunner.WaitForExit(5000)) { Stop-Process -InputObject $bridgeRunner -Force }
+        }
+    }
 }
 try {
     Install-Exe
     Assert-Installed
+    Assert-Startup $true
+    Remove-Item $bridgeStartup
     Install-Exe
     Assert-Installed
+    Assert-Startup $false
     Uninstall-App
     # Existing ZIP/script installations must upgrade through the same EXE.
     & (Join-Path $bridgeStage 'Install.ps1') -NoOpen

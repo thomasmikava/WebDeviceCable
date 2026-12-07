@@ -42,6 +42,11 @@ jobs:
       - name: Test resumable macOS release checkpoints
         if: runner.os != 'Windows'
         run: python3 -m unittest discover -s scripts -p 'test_release_macos.py'
+      - name: Test macOS login startup defaults
+        if: runner.os == 'macOS'
+        run: |
+          xcrun swiftc -parse-as-library scripts/MacLoginItem.swift scripts/test_mac_login_item.swift -o "$RUNNER_TEMP/wdc-login-tests"
+          "$RUNNER_TEMP/wdc-login-tests"
       - name: Build local runner
         run: |
           mkdir -p dist

@@ -257,6 +257,15 @@ test('notification event choices, connection mute and failed notices use persist
 test('login switch follows platform capability and never invokes an OS API in the panel',()=>{
  const p=panel();p.run('state.login={supported:false,enabled:false,reason:"Development install"};renderLoginSetting();');assert.equal(p.get('login-setting').hidden,false);assert.equal(p.get('start-at-login').disabled,true);assert.equal(p.get('login-help').textContent,'Development install');p.run('state.login={supported:true,enabled:true};renderLoginSetting();');assert.equal(p.get('login-setting').hidden,false);assert.equal(p.get('start-at-login').disabled,false);assert.equal(p.get('start-at-login').attrs['aria-checked'],'true');
 });
+test('login switch shows pending macOS approval and lets the user disable it',async()=>{
+ const p=panel();
+ p.run('state.login={supported:true,enabled:false,approvalRequired:true,reason:"Allow WDC in System Settings"};renderLoginSetting();');
+ assert.equal(p.get('login-help').textContent,'Allow WDC in System Settings');
+ assert.equal(p.get('start-at-login').attrs['aria-checked'],'true');
+ p.run('let loginChoice;api=async(path,options)=>{if(path==="/login"){loginChoice=JSON.parse(options.body);return {supported:true,enabled:false};}return {};};refresh=async()=>{};');
+ await p.get('start-at-login').onclick();
+ assert.equal(p.run('loginChoice.enabled'),false);
+});
 test('global settings retain saved model choices and an edited draft across polled state',()=>{
  const p=panel();p.run('state.settings={maximumRequestSeconds:3600,default:{provider:"codex",model:"saved-model",reasoning:"high"},history:{mode:"keep"}};state.providers=[{id:"codex",name:"Codex"}];state.native=[];renderOwnerSettings();');
  const all=node=>[node,...(node.children??[]).filter(n=>n instanceof Element).flatMap(all)],nodes=all(p.get('owner-settings'));

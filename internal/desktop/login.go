@@ -11,25 +11,28 @@ import (
 
 // LoginItem is injected by the runner; tests never alter this user's login items.
 type LoginItem interface {
-	Status() (bool, error)
+	Status() (LoginStatus, error)
 	Set(bool) error
 }
 type LoginStatus struct {
-	Supported bool   `json:"supported"`
-	Enabled   bool   `json:"enabled"`
-	Reason    string `json:"reason,omitempty"`
+	Supported        bool   `json:"supported"`
+	Enabled          bool   `json:"enabled"`
+	ApprovalRequired bool   `json:"approvalRequired,omitempty"`
+	Reason           string `json:"reason,omitempty"`
 }
 type fileLoginItem struct{ path, content string }
 
-func (l fileLoginItem) Status() (bool, error) {
+func (l fileLoginItem) Status() (LoginStatus, error) {
+	status := LoginStatus{Supported: true}
 	b, e := os.ReadFile(l.path)
 	if os.IsNotExist(e) {
-		return false, nil
+		return status, nil
 	}
 	if e != nil {
-		return false, e
+		return status, e
 	}
-	return string(b) == l.content, nil
+	status.Enabled = string(b) == l.content
+	return status, nil
 }
 func (l fileLoginItem) Set(on bool) error {
 	if !on {
@@ -43,6 +46,43 @@ func (l fileLoginItem) Set(on bool) error {
 		return e
 	}
 	return os.WriteFile(l.path, []byte(l.content), 0600)
+}
+
+// ApplyLoginDefault initializes the Windows and Linux startup entries once.
+// The runner holds its data directory lock, and the marker survives app updates
+// and removal of the startup entry by WDC or the operating system.
+func ApplyLoginDefault(item LoginItem, dataDir string) error {
+	fileItem, ok := item.(fileLoginItem)
+	if !ok {
+		return nil
+	}
+	marker, err := os.OpenFile(filepath.Join(dataDir, "login-default-applied"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := marker.Close(); err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(fileItem.path), 0700); err != nil {
+		return err
+	}
+	startup, err := os.OpenFile(fileItem.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		// An existing desktop entry may carry a system or user preference.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := startup.WriteString(fileItem.content)
+	if err := errors.Join(writeErr, startup.Close()); err != nil {
+		return errors.Join(err, os.Remove(fileItem.path))
+	}
+	return nil
 }
 
 // DetectLoginItem only reads paths. It never registers or removes anything.
@@ -89,7 +129,9 @@ func installedLoginItem(platform, exe, home, local, roaming, xdg string) (LoginI
 		}
 		dir := filepath.Join(local, "Programs", "WebDeviceCable")
 		launcher := filepath.Join(dir, "WebDeviceCable Launcher.exe")
-		if !strings.EqualFold(filepath.Clean(exe), filepath.Join(dir, "WebDeviceCable.exe")) {
+		binary := filepath.Join(dir, "WebDeviceCable.exe")
+		exe = filepath.Clean(exe)
+		if !strings.EqualFold(exe, binary) && !strings.EqualFold(exe, launcher) {
 			return nil, "Install the desktop app to enable start at login."
 		}
 		if _, e := os.Stat(launcher); e != nil {
@@ -101,19 +143,17 @@ func installedLoginItem(platform, exe, home, local, roaming, xdg string) (LoginI
 		}
 		return fileLoginItem{filepath.Join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "WebDeviceCable.vbs"), "CreateObject(\"WScript.Shell\").Run \"\"\"" + launcher + "\"\" desktop --no-open\", 0, False\r\n"}, ""
 	case "darwin":
-		return nil, "The macOS menu bar launcher has no bundled login helper or ServiceManagement integration; start at login is unavailable."
+		return installedMacLoginItem(exe, home)
 	}
 	return nil, "Start at login is unavailable on this platform."
 }
 func LoginItemStatus(item LoginItem, reason string) LoginStatus {
-	s := LoginStatus{Supported: item != nil, Reason: reason}
-	if item != nil {
-		on, e := item.Status()
-		s.Enabled = on
-		if e != nil {
-			s.Supported = false
-			s.Reason = e.Error()
-		}
+	if item == nil {
+		return LoginStatus{Reason: reason}
+	}
+	s, e := item.Status()
+	if e != nil {
+		return LoginStatus{Reason: e.Error()}
 	}
 	return s
 }

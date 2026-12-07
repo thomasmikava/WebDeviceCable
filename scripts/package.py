@@ -145,7 +145,14 @@ def main():
             (app/'MacOS').mkdir(parents=True);(app/'Resources').mkdir()
             shutil.copy(binary,app/'Resources'/'WebDeviceCable')
             shutil.copy(ROOT/'internal'/'bridge'/'web'/'logo.svg',app/'Resources'/'status-icon.svg')
-            swift=['xcrun','swiftc','-parse-as-library','-O','-target',('arm64' if arch=='arm64' else 'x86_64')+'-apple-macos12.0','scripts/Launcher.swift','scripts/UpdateDriver.swift','-module-cache-path',str(stage.parent/f'swift-modules-{arch}')]
+            swift=['xcrun','swiftc','-parse-as-library','-O','-target',('arm64' if arch=='arm64' else 'x86_64')+'-apple-macos12.0','-module-cache-path',str(stage.parent/f'swift-modules-{arch}')]
+            login_app=app/'Library'/'LoginItems'/'WebDeviceCableLogin.app'
+            login_executable=login_app/'Contents'/'MacOS'/'wdc-login-launcher'
+            login_executable.parent.mkdir(parents=True)
+            login_info=dict(CFBundleIdentifier='org.webdevicecable.local.login',CFBundleName='WebDeviceCable',CFBundleExecutable=login_executable.name,CFBundlePackageType='APPL',CFBundleShortVersionString=VERSION,CFBundleVersion=VERSION,LSMinimumSystemVersion='12.0',LSBackgroundOnly=True)
+            with (login_app/'Contents'/'Info.plist').open('wb') as handle: plistlib.dump(login_info,handle)
+            run(swift+['scripts/LoginLauncher.swift','scripts/MacLoginItem.swift','-o',login_executable])
+            swift+=['scripts/Launcher.swift','scripts/UpdateDriver.swift','scripts/MacLoginItem.swift']
             info=dict(CFBundleIdentifier='org.webdevicecable.local',CFBundleName='WebDeviceCable',CFBundleDisplayName='WebDeviceCable',CFBundleExecutable='wdc-launcher',CFBundleURLTypes=[dict(CFBundleURLName='WebDeviceCable connection',CFBundleURLSchemes=['webdevicecable'])],CFBundlePackageType='APPL',CFBundleShortVersionString=VERSION,CFBundleVersion=VERSION,LSMinimumSystemVersion='12.0',LSUIElement=True)
             if updates:
                 framework=sparkle().resolve()
@@ -159,6 +166,7 @@ def main():
                 run(['codesign','--force','--options','runtime','--timestamp','--sign',require('WDC_SIGN_IDENTITY'),binary])
             elif args.community or args.macos_updates_candidate:
                 # Ad-hoc signatures need no name, email, certificate or Apple account.
+                run(['codesign','--force','--timestamp=none','--sign','-',login_app])
                 for executable in [binary,app/'Resources'/'WebDeviceCable',app/'MacOS'/'wdc-launcher']:
                     run(['codesign','--force','--timestamp=none','--sign','-',executable])
                 run(['codesign','--force','--timestamp=none','--sign','-',app.parent])
