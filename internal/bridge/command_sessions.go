@@ -28,13 +28,14 @@ type conversationPacket struct {
 	Err  error
 }
 type commandConversation struct {
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	stopped chan struct{}
-	turns   chan conversationTurn
-	active  *commandRun
-	ended   bool
-	code    string
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	stopped  chan struct{}
+	turns    chan conversationTurn
+	active   *commandRun
+	ended    bool
+	code     string
+	subagent bool
 }
 
 func (c *commandConversation) status() (bool, string) {

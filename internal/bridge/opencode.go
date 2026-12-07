@@ -90,10 +90,7 @@ func (a *App) openCodeLoop(ctx context.Context, c *commandConversation, dir stri
 	var server openCodeServer
 	defer func() {
 		c.cancel()
-		if server.process != nil {
-			server.process.close()
-			server.client.CloseIdleConnections()
-		}
+		server.close()
 		_ = os.RemoveAll(dir)
 		c.mu.Lock()
 		c.ended = true
@@ -113,6 +110,7 @@ func (a *App) openCodeLoop(ctx context.Context, c *commandConversation, dir stri
 		err := a.openCodeTurn(ctx, c, dir, turn, &server)
 		var failure *Failure
 		if err != nil {
+			server.close()
 			reason = "native_execution_failed"
 			detail := "OpenCode could not complete the request. Check the model, sign-in and tool settings in OpenCode."
 			status := 0
@@ -161,7 +159,8 @@ func (a *App) openCodeTurn(parent context.Context, c *commandConversation, dir s
 	if err != nil {
 		return err
 	}
-	if _, err := a.nativeAccessForJob(turn.JobID, program); err != nil {
+	access, err := a.nativeAccessForJob(turn.JobID, program)
+	if err != nil {
 		return err
 	}
 	raw, err := nativeOutputContext(withProgram(ctx, program), path, dir, "--version")
@@ -192,7 +191,13 @@ func (a *App) openCodeTurn(parent context.Context, c *commandConversation, dir s
 	setup, stopSetup := context.WithTimeout(ctx, 15*time.Second)
 	defer stopSetup()
 	if server.process == nil {
-		started, err := startOpenCodeServer(withProgram(parent, program), setup, path, dir, major, version, conversationStderr{c})
+		serverParent := parent
+		if access.subagents {
+			// Keep the private server alive long enough to stop its child
+			// sessions after the parent is cancelled.
+			serverParent = context.WithoutCancel(parent)
+		}
+		started, err := startOpenCodeServer(withProgram(serverParent, program), setup, path, dir, major, version, access.subagents, conversationStderr{c})
 		if err != nil {
 			return err
 		}
@@ -203,13 +208,20 @@ func (a *App) openCodeTurn(parent context.Context, c *commandConversation, dir s
 	}
 	// Read back the exact session that run will attach to before it receives
 	// the prompt. Session rules take precedence over agent settings.
-	verifiedSession, err := verifyOpenCodeSession(setup, server.client, server.endpoint, server.password, dir, server.session, major)
+	verifiedSession, err := verifyOpenCodeSession(setup, server.client, server.endpoint, server.password, dir, server.session, major, access.subagents)
 	if err != nil {
 		turn.Run.writeDiagnostic([]byte(err.Error()))
 		return openCodeSubagentPolicyError()
 	}
-	stopSetup()
+	firstTurn := server.session == ""
 	server.session = verifiedSession
+	if access.subagents && firstTurn {
+		if err := server.checkDelegation(setup); err != nil {
+			turn.Run.writeDiagnostic([]byte(err.Error()))
+			return openCodeSubagentPolicyError()
+		}
+	}
+	stopSetup()
 	serverArg := "--attach"
 	if major == 2 {
 		serverArg = "--server"
@@ -217,7 +229,7 @@ func (a *App) openCodeTurn(parent context.Context, c *commandConversation, dir s
 	args := []string{"run", "--format", "json", serverArg, server.endpoint, "--session", verifiedSession}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
-	cmd.Env = append(programEnv(program), openCodePassword(major, server.password))
+	cmd.Env = append(programEnv(program), openCodeSessionEnv(major, server.password, access.subagents)...)
 	cmd.Stdin = strings.NewReader(prompt.String())
 	cmd.Stderr = commandStderr{turn.Run}
 	cmd.WaitDelay = time.Second
@@ -243,7 +255,7 @@ func (a *App) openCodeTurn(parent context.Context, c *commandConversation, dir s
 	}()
 	stopRead := context.AfterFunc(ctx, func() { _ = reader.CloseWithError(ctx.Err()) })
 	defer stopRead()
-	readErr := readOpenCodeEvents(reader, verifiedSession, turn.Run)
+	readErr := readOpenCodeEvents(reader, verifiedSession, turn.Run, access.subagents)
 	if readErr != nil {
 		cancel()
 		_ = reader.Close()
@@ -254,6 +266,14 @@ func (a *App) openCodeTurn(parent context.Context, c *commandConversation, dir s
 	}
 	if waitErr != nil {
 		return waitErr
+	}
+	if access.subagents {
+		ownershipCtx, stopOwnership := context.WithTimeout(ctx, 3*time.Second)
+		defer stopOwnership()
+		if _, err := server.sessionTree(ownershipCtx); err != nil {
+			turn.Run.writeDiagnostic([]byte(err.Error()))
+			return openCodeSubagentPolicyError()
+		}
 	}
 	if major == 2 {
 		// The v2 prompt route unarchives sessions when it accepts user input.
@@ -284,26 +304,40 @@ func openCodePassword(major int, password string) string {
 	return "OPENCODE_PASSWORD=" + password
 }
 
+func openCodeSessionEnv(major int, password string, subagents bool) []string {
+	env := []string{openCodePassword(major, password)}
+	if subagents {
+		// Native children can be recovered after a server exits when using
+		// OpenCode's shared session database. Keep delegated requests private
+		// to their owned server, including when it has to be killed.
+		env = append(env, "OPENCODE_DB=:memory:")
+	}
+	return env
+}
+
 type openCodeServer struct {
-	process  *nativeRPC
-	client   *http.Client
-	endpoint string
-	password string
-	version  string
-	session  string
+	process   *nativeRPC
+	client    *http.Client
+	endpoint  string
+	password  string
+	version   string
+	session   string
+	dir       string
+	major     int
+	subagents bool
 }
 
 func openCodeSubagentPolicyError() error {
-	return fail(503, "subagent_policy_unavailable", "OpenCode could not confirm that subagents are denied in its private session. Review the installed version and OpenCode configuration.")
+	return fail(503, "subagent_policy_unavailable", "OpenCode could not verify its private session policy or subagent controls. Review the installed version and OpenCode configuration.")
 }
 
-func startOpenCodeServer(parent, setup context.Context, path, dir string, major int, version string, stderr io.Writer) (openCodeServer, error) {
+func startOpenCodeServer(parent, setup context.Context, path, dir string, major int, version string, subagents bool, stderr io.Writer) (openCodeServer, error) {
 	password := secret()
 	args := []string{"serve", "--hostname", "127.0.0.1", "--port", "0"}
 	if major == 2 {
 		args = append(args, "--stdio")
 	}
-	server, err := startNativeProcess(parent, path, dir, args, stderr, openCodePassword(major, password))
+	server, err := startNativeProcess(parent, path, dir, args, stderr, openCodeSessionEnv(major, password, subagents)...)
 	if err != nil {
 		return openCodeServer{}, openCodeSubagentPolicyError()
 	}
@@ -341,16 +375,19 @@ func startOpenCodeServer(parent, setup context.Context, path, dir string, major 
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	keep = true
-	return openCodeServer{process: server, client: client, endpoint: endpoint, password: password, version: version}, nil
+	return openCodeServer{process: server, client: client, endpoint: endpoint, password: password, version: version, dir: dir, major: major, subagents: subagents}, nil
 }
 
-func verifyOpenCodeSession(ctx context.Context, client *http.Client, endpoint, password, dir, session string, major int) (string, error) {
+func verifyOpenCodeSession(ctx context.Context, client *http.Client, endpoint, password, dir, session string, major int, subagents bool) (string, error) {
 	route := "/session"
 	rulesV1 := []openCodeRuleV1{
 		{"question", "*", "deny"}, {"plan_enter", "*", "deny"}, {"plan_exit", "*", "deny"},
-		{"task", "*", "deny"},
 	}
-	rulesV2 := []openCodeRuleV2{{"subagent", "*", "deny"}}
+	rulesV2 := []openCodeRuleV2{}
+	if !subagents {
+		rulesV1 = append(rulesV1, openCodeRuleV1{"task", "*", "deny"})
+		rulesV2 = append(rulesV2, openCodeRuleV2{"subagent", "*", "deny"})
+	}
 	input := map[string]any{"permission": rulesV1}
 	if major == 2 {
 		route = "/api/session"
@@ -446,7 +483,7 @@ func openCodeSessionRequest(ctx context.Context, client *http.Client, method, ta
 	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(result)
 }
 
-func readOpenCodeEvents(r io.Reader, session string, run *commandRun) error {
+func readOpenCodeEvents(r io.Reader, session string, run *commandRun, subagents bool) error {
 	scan := bufio.NewScanner(r)
 	scan.Buffer(make([]byte, 4096), 8<<20)
 	lastPart := ""
@@ -480,7 +517,7 @@ func readOpenCodeEvents(r io.Reader, session string, run *commandRun) error {
 		}
 		switch event.Type {
 		case "tool_use":
-			if event.Part.Tool == "task" || event.Part.Tool == "subagent" {
+			if !subagents && (event.Part.Tool == "task" || event.Part.Tool == "subagent") {
 				return fail(403, "permission_denied", "Subagents are off for this connection.")
 			}
 		case "error":

@@ -34,7 +34,7 @@ func openCodeFixtureMain() {
 			os.Exit(2)
 		}
 		fmt.Printf("{\"url\":\"http://%s\"}\n", listener.Addr())
-		_ = http.Serve(listener, openCodeTestServer(2, cwd, marker, os.Getenv("OPENCODE_PASSWORD"), false))
+		_ = http.Serve(listener, openCodeTestServer(2, cwd, marker, os.Getenv("OPENCODE_PASSWORD"), false, false))
 		return
 	}
 	if len(args) != 7 || !slices.Equal(args[:4], []string{"run", "--format", "json", "--server"}) || args[5] != "--session" ||
@@ -66,14 +66,14 @@ func openCodeFixtureMain() {
 	emit(map[string]any{"type": "step_finish"})
 }
 
-func openCodeTestServer(major int, dir, marker, password string, override bool) http.HandlerFunc {
+func openCodeTestServer(major int, dir, marker, password string, override, subagents bool) http.HandlerFunc {
 	const id = "ses_test"
 	route := "/session"
 	if major == 2 {
 		route = "/api/session"
 	}
 	rule := "deny"
-	if override {
+	if override && !subagents {
 		rule = "allow"
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +94,7 @@ func openCodeTestServer(major int, dir, marker, password string, override bool) 
 			if major == 2 {
 				want = `"action":"subagent","effect":"deny","resource":"*"`
 			}
-			if !strings.Contains(string(body), want) || os.WriteFile(marker, []byte(id), 0600) != nil {
+			if strings.Contains(string(body), want) == subagents || os.WriteFile(marker, []byte(id), 0600) != nil {
 				w.WriteHeader(400)
 				return
 			}
@@ -112,18 +112,24 @@ func openCodeTestServer(major int, dir, marker, password string, override bool) 
 			w.WriteHeader(204)
 		case r.URL.Path == route+"/"+id && r.Method == http.MethodGet:
 			if major == 1 {
-				writeJSON(w, 200, map[string]any{"id": id, "directory": dir, "permission": []openCodeRuleV1{
-					{"question", "*", "deny"}, {"plan_enter", "*", "deny"}, {"plan_exit", "*", "deny"}, {"task", "*", rule},
-				}})
+				rules := []openCodeRuleV1{{"question", "*", "deny"}, {"plan_enter", "*", "deny"}, {"plan_exit", "*", "deny"}}
+				if !subagents || override {
+					rules = append(rules, openCodeRuleV1{"task", "*", rule})
+				}
+				writeJSON(w, 200, map[string]any{"id": id, "directory": dir, "permission": rules})
 				return
 			}
 			if stored, _ := os.ReadFile(marker); string(stored) != id {
 				w.WriteHeader(404)
 				return
 			}
+			rules := []openCodeRuleV2{}
+			if !subagents || override {
+				rules = append(rules, openCodeRuleV2{"subagent", "*", rule})
+			}
 			writeJSON(w, 200, map[string]any{"data": map[string]any{
 				"id": id, "location": map[string]string{"directory": dir}, "time": map[string]int{"archived": 1},
-				"permissions": []openCodeRuleV2{{"subagent", "*", rule}},
+				"permissions": rules,
 			}})
 		default:
 			w.WriteHeader(404)
@@ -133,16 +139,31 @@ func openCodeTestServer(major int, dir, marker, password string, override bool) 
 
 func TestOpenCodeVerifiesLaunchedSessionPolicy(t *testing.T) {
 	for _, major := range []int{1, 2} {
-		for _, override := range []bool{false, true} {
-			t.Run(fmt.Sprintf("v%d/override=%t", major, override), func(t *testing.T) {
-				dir := t.TempDir()
-				server := httptest.NewServer(openCodeTestServer(major, dir, filepath.Join(dir, "test-session"), "password", override))
-				defer server.Close()
-				id, err := verifyOpenCodeSession(t.Context(), server.Client(), server.URL, "password", dir, "", major)
-				if override && err == nil || !override && (err != nil || id != "ses_test") {
-					t.Fatalf("unexpected verification result: %q, %v", id, err)
-				}
-			})
+		for _, subagents := range []bool{false, true} {
+			for _, override := range []bool{false, true} {
+				t.Run(fmt.Sprintf("v%d/on=%t/override=%t", major, subagents, override), func(t *testing.T) {
+					dir := t.TempDir()
+					server := httptest.NewServer(openCodeTestServer(major, dir, filepath.Join(dir, "test-session"), "password", override, subagents))
+					defer server.Close()
+					id, err := verifyOpenCodeSession(t.Context(), server.Client(), server.URL, "password", dir, "", major, subagents)
+					if override && err == nil || !override && (err != nil || id != "ses_test") {
+						t.Fatalf("unexpected verification result: %q, %v", id, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestOpenCodeEnabledDelegationKeepsRootOutputScoped(t *testing.T) {
+	tool := `{"type":"tool_use","sessionID":"ses_a","part":{"tool":"subagent"}}` + "\n"
+	for _, id := range []string{"ses_a", "ses_other"} {
+		run := &commandRun{}
+		text := fmt.Sprintf(`{"type":"text","sessionID":%q,"part":{"type":"text","id":"prt_1","text":"scoped answer"}}`, id)
+		err := readOpenCodeEvents(strings.NewReader(tool+text), "ses_a", run, true)
+		if id == "ses_a" && (err != nil || string(run.output) != "scoped answer") ||
+			id != "ses_a" && (err == nil || len(run.output) != 0) {
+			t.Fatalf("unexpected stream result for %q: %v, %q", id, err, run.output)
 		}
 	}
 }
@@ -257,7 +278,7 @@ func TestOpenCodeRejectsCrossSessionAndSilentCLI(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			run := &commandRun{}
-			if err := readOpenCodeEvents(strings.NewReader(test.events), "ses_a", run); err == nil || len(run.output) > 0 {
+			if err := readOpenCodeEvents(strings.NewReader(test.events), "ses_a", run, false); err == nil || len(run.output) > 0 {
 				t.Fatalf("unexpected success or output: %q, %v", run.output, err)
 			}
 		})

@@ -136,10 +136,14 @@ func (a *App) startToolAdapter(ctx context.Context, c *commandConversation, defi
 			http.Error(w, "tool call already consumed or session call limit reached; never retry an uncertain operation", 409)
 			return
 		}
-		data, err := a.invokeNativeTool(active.ctx, active.jobID, in.Params.Name, in.Params.Arguments)
+		callCtx, cancel := context.WithCancel(active.ctx)
+		defer cancel()
+		stop := context.AfterFunc(r.Context(), cancel)
+		defer stop()
+		data, err := a.invokeConversationTool(callCtx, c, active, in.Params.Name, in.Params.Arguments)
 		var content []any
 		if err == nil {
-			content, err = a.nativeToolContent(active.ctx, active.jobID, data, false)
+			content, err = a.nativeToolContent(callCtx, active.jobID, data, false)
 		}
 		if err != nil {
 			content = []any{map[string]any{"type": "text", "text": err.Error()}}

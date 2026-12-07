@@ -2,9 +2,11 @@ package bridge
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,8 +85,25 @@ func claudeFixtureMain() {
 		mode = string(fixtureMode)
 	}
 	projectMCP := mode == "project-mcp" || mode == "project-mcp-only"
+	var wdc struct {
+		Endpoint string `json:"WDC_HELPER_ENDPOINT"`
+		Token    string `json:"WDC_HELPER_TOKEN"`
+	}
+	if strings.HasPrefix(mode, "delegate-") {
+		if raw, err := os.ReadFile(value("--mcp-config")); err == nil {
+			var config struct {
+				Servers map[string]struct {
+					Env json.RawMessage `json:"env"`
+				} `json:"mcpServers"`
+			}
+			if json.Unmarshal(raw, &config) != nil || json.Unmarshal(config.Servers["wdc"].Env, &wdc) != nil {
+				os.Exit(95)
+			}
+		}
+	}
+	delegating := wdc.Endpoint != ""
 	flags := []string{"--restricted", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--no-chrome"}
-	if !projectMCP {
+	if !projectMCP && !delegating {
 		flags = append(flags, "--safe-mode")
 	}
 	for _, flag := range flags {
@@ -110,7 +129,8 @@ func claudeFixtureMain() {
 			len(granted.Servers) != 1 || granted.Servers["reviewed"]["url"] != "https://example.test/reviewed" {
 			os.Exit(95)
 		}
-	} else if value("--tools") != "" || value("--disallowedTools") != "Agent,mcp__*" {
+	} else if value("--tools") != "" || !strings.Contains(value("--disallowedTools"), "Agent") ||
+		!delegating && value("--disallowedTools") != "Agent,mcp__*" {
 		os.Exit(95)
 	}
 	dir, _ := os.Getwd()
@@ -154,6 +174,9 @@ func claudeFixtureMain() {
 		}
 		prompt := message.Message.Content[0].Text
 		prompts = append(prompts, prompt)
+		if strings.HasPrefix(mode, "delegate-") && !delegating {
+			_ = os.WriteFile(filepath.Join(root, "delegated-child"), []byte(dir), 0600)
+		}
 		if prompt == "HANG" {
 			for {
 				time.Sleep(time.Second)
@@ -165,6 +188,10 @@ func claudeFixtureMain() {
 		}
 		tools := []string{}
 		mcp := []any{}
+		if delegating {
+			tools = []string{"mcp__wdc__" + subagentTool}
+			mcp = []any{map[string]string{"name": "wdc", "status": "connected"}}
+		}
 		if projectMCP {
 			tools = []string{"mcp__reviewed__fixture"}
 			if mode == "project-mcp" {
@@ -180,6 +207,34 @@ func claudeFixtureMain() {
 		}
 		emit(map[string]any{"type": "system", "subtype": "ui_invalidate", "message": "Sign-in state refreshed", "session_id": id})
 		emit(map[string]any{"type": "system", "subtype": "init", "session_id": id, "cwd": dir, "claude_code_version": claudeMinimumVersion, "model": "fixture-native-model", "permissionMode": "dontAsk", "apiKeySource": "none", "tools": tools, "mcp_servers": mcp, "skills": []string{}})
+		if delegating {
+			task := "Only the child receives this task."
+			if mode == "delegate-hang" {
+				task = "HANG"
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"id": "delegate-1", "method": "tools/call",
+				"params": map[string]any{"name": subagentTool, "arguments": map[string]string{"task": task}},
+			})
+			request, err := http.NewRequest(http.MethodPost, wdc.Endpoint, bytes.NewReader(payload))
+			if err != nil {
+				os.Exit(96)
+			}
+			request.Header.Set("Authorization", "Bearer "+wdc.Token)
+			request.Header.Set("Content-Type", "application/json")
+			response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+			if err != nil {
+				os.Exit(96)
+			}
+			reply, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil || response.StatusCode != 200 || !bytes.Contains(reply, []byte(task)) {
+				fmt.Fprintf(os.Stderr, "delegation fixture got %d: %s\n", response.StatusCode, reply)
+				os.Exit(96)
+			}
+			emit(map[string]any{"type": "result", "subtype": "success", "session_id": id, "result": string(reply)})
+			continue
+		}
 		if mode == "progress" || mode == "progress-cross" || mode == "progress-missing" {
 			progressSession := id
 			if mode == "progress-cross" {
@@ -286,6 +341,61 @@ func waitClaudeJob(t *testing.T, f *fixture, id string, condition func(*Job) boo
 	}
 	t.Fatal("Claude fixture did not reach the expected state")
 	return nil
+}
+
+func TestClaudeDelegatesToAnOwnedChildAndRevocationStopsIt(t *testing.T) {
+	for _, mode := range []string{"delegate-result", "delegate-hang"} {
+		t.Run(mode, func(t *testing.T) {
+			f, root := claudeFixture(t)
+			if err := os.WriteFile(filepath.Join(root, "stream-mode"), []byte(mode), 0600); err != nil {
+				t.Fatal(err)
+			}
+			origin := "https://chat.example"
+			token, pair := f.pair(t, "chat", origin, "owner", false)
+			lease := f.lease(t, origin, token)
+			patch := "/api/pairings/" + pair
+			object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{
+				"nativePermissions": NativePermissions{AllowSubagents: true},
+			}, true), 200)
+			conv := createConversation(t, f, origin, token, lease, map[string]any{"provider": "claude"})
+			job := conversationTurnJob(t, f, origin, token, lease, conv, "delegate", "Parent request.")
+			object(t, f.req("POST", "/api/jobs/"+job+"/decision", f.origin, "", "", map[string]bool{"approve": true}, true), 200)
+			if mode == "delegate-result" {
+				result := waitClaudeJob(t, f, job, func(j *Job) bool { return terminal(j.Status) })
+				if result.Status != "completed" || !strings.Contains(result.Output, "Only the child receives this task.") ||
+					!strings.Contains(result.Output, "agentId") || strings.Contains(result.Output, "Parent request.") {
+					t.Fatalf("delegation did not return just the child's result: %+v", result)
+				}
+				return
+			}
+
+			var childDir []byte
+			waitClaudeJob(t, f, job, func(j *Job) bool {
+				childDir, _ = os.ReadFile(filepath.Join(root, "delegated-child"))
+				return len(childDir) > 0 || terminal(j.Status)
+			})
+			if len(childDir) == 0 {
+				t.Fatal("the child process never started")
+			}
+			f.a.mu.Lock()
+			run := f.a.commands[job]
+			f.a.mu.Unlock()
+			if run == nil {
+				t.Fatal("parent request ended before revocation")
+			}
+			object(t, f.req("PATCH", patch, f.origin, "", "", map[string]any{
+				"nativePermissions": NativePermissions{},
+			}, true), 200)
+			select {
+			case <-run.stopped:
+				if _, err := os.Stat(string(childDir)); !os.IsNotExist(err) {
+					t.Fatalf("parent stopped before the child cleaned up: %v", err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("revocation left a delegated request running")
+			}
+		})
+	}
 }
 
 func TestClaudeOwnedSessionStreamsContinuesAndCancels(t *testing.T) {

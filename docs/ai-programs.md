@@ -90,7 +90,7 @@ to web access, shell and MCP. The WDC web, coding folder, and per-integration
 toggles apply to Codex and Claude Code. OpenCode does not use WDC app tools,
 workspace mode, JSON schemas, or image inputs or generation.
 
-WDC verifies the session-scoped [subagent deny rule](native-execution.md#allow-subagents) on an authenticated loopback server before each OpenCode turn. OpenCode can retain sessions in its own history. WDC archives OpenCode 2.x sessions after each completed turn. Revoking the program grant ends active WDC requests and conversations. SDK results report
+WDC verifies the session-scoped [subagent policy](native-execution.md#allow-subagents) on an authenticated loopback server before each OpenCode turn. With **Allow subagents** on, OpenCode uses your configured agents and permissions and keeps the conversation in memory. With delegation off, OpenCode can retain sessions in its own history and WDC archives OpenCode 2.x sessions after each completed turn. Revoking the program grant ends active WDC requests and conversations. SDK results report
 `billing: "program_defined"` for OpenCode.
 
 ## Custom interface: `wdc-ai-jsonl-v1`
