@@ -24,25 +24,31 @@ enum MacLoginItem {
               identifier == "org.webdevicecable.local",
               let helper = Bundle(url: bundle.bundleURL.appendingPathComponent("Contents/Library/LoginItems/\(helperName)")),
               helper.bundleIdentifier == identifier + ".login",
-              helper.executableURL != nil else { return nil }
+              let executable = helper.executableURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
         return identifier + ".login"
     }
 
     private static func status(_ identifier: String) throws -> MacLoginStatus {
         if #available(macOS 13, *) {
-            switch SMAppService.loginItem(identifier: identifier).status {
-            case .enabled: return MacLoginStatus(enabled: true)
-            case .notRegistered: return MacLoginStatus()
-            case .requiresApproval:
-                return MacLoginStatus(approvalRequired: true,
-                    reason: "Allow WebDeviceCable in macOS System Settings → General → Login Items & Extensions.")
-            case .notFound:
-                return MacLoginStatus(supported: false, reason: "macOS could not find the WebDeviceCable login helper.")
-            @unknown default:
-                return MacLoginStatus(supported: false, reason: "macOS returned an unknown login item status.")
-            }
+            return statusForVerifiedHelper(SMAppService.loginItem(identifier: identifier).status)
         }
         return try legacyStatus(identifier)
+    }
+
+    @available(macOS 13, *)
+    static func statusForVerifiedHelper(_ status: SMAppService.Status) -> MacLoginStatus {
+        switch status {
+        case .enabled: return MacLoginStatus(enabled: true)
+        // macOS can report .notFound when it has no registration record for
+        // an existing helper. The caller has already checked the helper bundle.
+        case .notRegistered, .notFound: return MacLoginStatus()
+        case .requiresApproval:
+            return MacLoginStatus(approvalRequired: true,
+                reason: "Allow WebDeviceCable in macOS System Settings → General → Login Items & Extensions.")
+        @unknown default:
+            return MacLoginStatus(supported: false, reason: "macOS returned an unknown login item status.")
+        }
     }
 
     @available(macOS, introduced: 12, deprecated: 13, message: "Monterey support")
@@ -57,22 +63,30 @@ enum MacLoginItem {
     private static func set(_ enabled: Bool, identifier: String) throws {
         if #available(macOS 13, *) {
             let service = SMAppService.loginItem(identifier: identifier)
-            switch (enabled, service.status) {
-            case (true, .notRegistered):
-                do {
-                    try service.register()
-                } catch {
-                    if service.status != .requiresApproval { throw error }
-                }
-            case (false, .enabled), (false, .requiresApproval):
-                try service.unregister()
-            case (true, .enabled), (true, .requiresApproval), (false, .notRegistered):
-                return
-            default:
-                throw LoginError(message: "macOS could not find an available WebDeviceCable login item.")
-            }
+            try updateModern(enabled, status: { service.status }, register: { try service.register() },
+                             unregister: { try service.unregister() })
         } else {
             try setLegacy(enabled, identifier: identifier)
+        }
+    }
+
+    @available(macOS 13, *)
+    static func updateModern(_ enabled: Bool, status: () -> SMAppService.Status,
+                             register: () throws -> Void, unregister: () throws -> Void) throws {
+        switch (enabled, status()) {
+        case (true, .notRegistered), (true, .notFound):
+            do {
+                try register()
+            } catch {
+                let current = status()
+                if current != .enabled && current != .requiresApproval { throw error }
+            }
+        case (false, .enabled), (false, .requiresApproval):
+            try unregister()
+        case (true, .enabled), (true, .requiresApproval), (false, .notRegistered), (false, .notFound):
+            return
+        default:
+            throw LoginError(message: "macOS returned an unknown login item status.")
         }
     }
 

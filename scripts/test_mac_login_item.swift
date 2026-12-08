@@ -1,8 +1,12 @@
 import Foundation
+import ServiceManagement
 
 @main
 struct TestMacLoginItem {
     static func main() throws {
+        if #available(macOS 13, *) {
+            try testUnregisteredHelper()
+        }
         try withPreferences { defaults in
             var registrations = 0
             let register = { registrations += 1 }
@@ -35,6 +39,31 @@ struct TestMacLoginItem {
             var registered = false
             MacLoginItem.applyDefault(defaults: defaults, status: { MacLoginStatus() }) { registered = true }
             precondition(registered, "An unsupported launch does not consume the default")
+        }
+    }
+
+    @available(macOS 13, *)
+    static func testUnregisteredHelper() throws {
+        for initial in [SMAppService.Status.notFound, .notRegistered] {
+            try withPreferences { defaults in
+                var status = initial
+                var registrations = 0
+                let visible = { MacLoginItem.statusForVerifiedHelper(status) }
+                let update = { (enabled: Bool) in
+                    try MacLoginItem.updateModern(enabled, status: { status }, register: {
+                        registrations += 1
+                        status = .enabled
+                    }, unregister: { status = initial })
+                }
+                precondition(visible().supported && !visible().enabled, "A verified helper without a record is available")
+                try update(false)
+                precondition(registrations == 0 && status == initial, "Disabling an absent registration is safe")
+                MacLoginItem.applyDefault(defaults: defaults, status: visible, register: { try update(true) })
+                precondition(visible().enabled && registrations == 1, "First launch registers the verified helper")
+                try MacLoginItem.recordChoice(defaults: defaults) { try update(false) }
+                MacLoginItem.applyDefault(defaults: defaults, status: visible, register: { try update(true) })
+                precondition(!visible().enabled && registrations == 1, "Turning the setting off survives relaunch")
+            }
         }
     }
 
