@@ -51,15 +51,18 @@ type commandRun struct {
 	children       sync.WaitGroup
 }
 
+func (r *commandRun) outputLimit() int {
+	if r.limit == 0 {
+		return 1 << 20
+	}
+	return r.limit
+}
+
 func (r *commandRun) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := len(p)
-	limit := r.limit
-	if limit == 0 {
-		limit = 1 << 20
-	}
-	remaining := limit - len(r.output)
+	remaining := r.outputLimit() - len(r.output)
 	if len(p) > remaining {
 		r.truncated = true
 		p = p[:remaining]
@@ -70,6 +73,24 @@ func (r *commandRun) Write(p []byte) (int, error) {
 	r.output = append(r.output, p...)
 	return n, nil
 }
+
+// Intermediate native text is a running snapshot. Only the terminal answer
+// counts toward the job's final output limit.
+func (r *commandRun) appendProgress(text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	remaining := r.outputLimit() - len(r.output)
+	r.output = append(r.output, text[:min(len(text), remaining)]...)
+}
+
+func (r *commandRun) setOutput(text string, final bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	limit := r.outputLimit()
+	r.output = append(r.output[:0], text[:min(len(text), limit)]...)
+	r.truncated = final && len(text) > limit
+}
+
 func (r *commandRun) snapshot() (string, bool, bool, error, *int, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

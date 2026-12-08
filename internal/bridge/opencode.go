@@ -486,7 +486,14 @@ func openCodeSessionRequest(ctx context.Context, client *http.Client, method, ta
 func readOpenCodeEvents(r io.Reader, session string, run *commandRun, subagents bool) error {
 	scan := bufio.NewScanner(r)
 	scan.Buffer(make([]byte, 4096), 8<<20)
-	lastPart := ""
+	var output []byte
+	var messageID, lastPart string
+	seenMessages := map[string]bool{}
+	toolStep := false
+	limit := run.outputLimit() + 1
+	appendText := func(text string) {
+		output = append(output, text[:min(len(text), limit-len(output))]...)
+	}
 	received := false
 	for scan.Scan() {
 		line := strings.TrimSpace(scan.Text())
@@ -502,8 +509,10 @@ func readOpenCodeEvents(r io.Reader, session string, run *commandRun, subagents 
 				Type      string `json:"type"`
 				ID        string `json:"id"`
 				SessionID string `json:"sessionID"`
+				MessageID string `json:"messageID"`
 				Text      string `json:"text"`
 				Tool      string `json:"tool"`
+				Reason    string `json:"reason"`
 			} `json:"part"`
 		}
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
@@ -523,17 +532,32 @@ func readOpenCodeEvents(r io.Reader, session string, run *commandRun, subagents 
 		case "error":
 			run.writeDiagnostic(event.Error)
 			return errors.New("OpenCode reported a request error")
-		case "text", "step_finish":
+		case "step_start", "text", "step_finish":
 			if event.SessionID == "" {
 				return errors.New("missing OpenCode session identifier")
 			}
-			received = true
-			if event.Type == "text" && event.Part.Type == "text" && event.Part.Text != "" {
-				if lastPart != "" && event.Part.ID != lastPart {
-					_, _ = run.Write([]byte("\n\n"))
+			received = received || event.Type != "step_start"
+			if id := event.Part.MessageID; id != "" && id != messageID {
+				// OpenCode can emit additional text for an earlier message at EOF.
+				if seenMessages[id] {
+					continue
 				}
-				_, _ = run.Write([]byte(event.Part.Text))
+				seenMessages[id] = true
+				messageID = id
+				output, lastPart = output[:0], ""
+				toolStep = false
+			}
+			if event.Type == "step_start" || event.Type == "step_finish" && event.Part.Reason == "tool-calls" {
+				output, lastPart = output[:0], ""
+				toolStep = event.Type == "step_finish"
+			}
+			if event.Type == "text" && event.Part.Type == "text" && event.Part.Text != "" && (!toolStep || event.Part.MessageID == "") {
+				if lastPart != "" && event.Part.ID != lastPart {
+					appendText("\n\n")
+				}
+				appendText(event.Part.Text)
 				lastPart = event.Part.ID
+				run.setOutput(string(output), false)
 			}
 		}
 	}
@@ -543,5 +567,6 @@ func readOpenCodeEvents(r io.Reader, session string, run *commandRun, subagents 
 	if !received {
 		return errors.New("OpenCode returned no response events")
 	}
+	run.setOutput(string(output), true)
 	return nil
 }
