@@ -56,6 +56,16 @@ func openCodeFixtureMain() {
 		emit(map[string]any{"type": "error", "error": map[string]string{"message": "private diagnostic"}})
 		return
 	}
+	if string(prompt) == "JSON after tool" {
+		emit(map[string]any{"type": "step_start", "part": map[string]string{"type": "step-start", "messageID": "msg_draft"}})
+		emit(map[string]any{"type": "text", "part": map[string]string{"type": "text", "id": "prt_draft", "messageID": "msg_draft", "text": nativeDraftJSON}})
+		emit(map[string]any{"type": "step_finish", "part": map[string]string{"type": "step-finish", "messageID": "msg_draft", "reason": "tool-calls"}})
+		emit(map[string]any{"type": "step_start", "part": map[string]string{"type": "step-start", "messageID": "msg_final"}})
+		emit(map[string]any{"type": "text", "part": map[string]string{"type": "text", "id": "prt_final", "messageID": "msg_final", "text": nativeFinalJSON}})
+		// v2 may emit additional parts for earlier messages while reconciling at EOF.
+		emit(map[string]any{"type": "text", "part": map[string]string{"type": "text", "id": "prt_late", "messageID": "msg_draft", "text": "late progress"}})
+		return
+	}
 	part := map[string]string{"type": "text", "id": "prt_1", "text": "OpenCode ", "sessionID": session}
 	emit(map[string]any{"type": "text", "part": part})
 	if string(prompt) == "HANG" {
@@ -243,6 +253,11 @@ func TestOpenCodeExecutionAndGrant(t *testing.T) {
 			job.Billing != "program_defined" || job.Turn != i+1 {
 			t.Fatalf("OpenCode turn %d: %+v", i, job)
 		}
+	}
+	jsonJobID := f.job(t, origin, token, lease, "opencode-final-answer", map[string]any{"kind": "text", "provider": program.ID, "prompt": "JSON after tool"})
+	jsonJob := waitClaudeJob(t, f, jsonJobID, func(j *Job) bool { return terminal(j.Status) })
+	if jsonJob.Status != "completed" || jsonJob.Output != nativeFinalJSON {
+		t.Fatalf("expected exactly one final JSON object, got %+v", jsonJob)
 	}
 	errorJobID := f.job(t, origin, token, lease, "opencode-error-case", map[string]any{"kind": "text", "provider": program.ID, "prompt": "FAIL"})
 	errorJob := waitClaudeJob(t, f, errorJobID, func(j *Job) bool { return terminal(j.Status) })

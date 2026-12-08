@@ -25,6 +25,11 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
+	case "codex":
+		if codexFixtureMain() != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "claude":
 		claudeFixtureMain()
 		os.Exit(0)
@@ -269,6 +274,15 @@ func claudeFixtureMain() {
 			emit(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "Rate limit reached", "api_error_status": 429, "session_id": id})
 			continue
 		}
+		if mode == "terminal-result" || mode == "empty-result" {
+			emit(map[string]any{"type": "stream_event", "session_id": id, "event": map[string]any{"type": "content_block_delta", "delta": map[string]string{"type": "text_delta", "text": nativeDraftJSON}}})
+			result := ""
+			if mode == "terminal-result" {
+				result = nativeFinalJSON
+			}
+			emit(map[string]any{"type": "result", "subtype": "success", "session_id": id, "result": result})
+			continue
+		}
 		data, _ := json.Marshal(map[string]any{"prompts": prompts, "pid": os.Getpid(), "cwd": dir, "profile": config})
 		if mode == "oversized" {
 			data = []byte(strings.Repeat("x", 18000))
@@ -460,6 +474,44 @@ func TestClaudeOwnedSessionStreamsContinuesAndCancels(t *testing.T) {
 	}
 	if _, err := os.Stat(one.CWD); !os.IsNotExist(err) {
 		t.Fatal("private working directory survived cancellation")
+	}
+}
+
+func TestClaudeCompletedJobUsesTerminalResult(t *testing.T) {
+	f, root := claudeFixture(t)
+	origin := "https://chat.example"
+	token, _ := f.pair(t, "chat", origin, "owner", true)
+	lease := f.lease(t, origin, token)
+	for _, mode := range []string{"terminal-result", "empty-result", "empty-with-schema"} {
+		t.Run(mode, func(t *testing.T) {
+			streamMode := mode
+			if mode == "empty-with-schema" {
+				streamMode = "empty-result"
+			}
+			if err := os.WriteFile(filepath.Join(root, "stream-mode"), []byte(streamMode), 0600); err != nil {
+				t.Fatal(err)
+			}
+			request := map[string]any{"kind": "text", "provider": "claude", "prompt": "Return JSON"}
+			if mode != "empty-result" {
+				request["outputSchema"] = json.RawMessage(nativeFinalSchema)
+			}
+			id := f.job(t, origin, token, lease, "claude-output-"+mode, request)
+			job := waitClaudeJob(t, f, id, func(j *Job) bool { return terminal(j.Status) })
+			switch mode {
+			case "terminal-result":
+				if job.Status != "completed" || job.Output != nativeFinalJSON || string(job.JSON) != nativeFinalJSON {
+					t.Fatalf("expected the validated terminal result, got %+v", job)
+				}
+			case "empty-result":
+				if job.Status != "completed" || job.Output != "" {
+					t.Fatalf("expected an empty terminal result, got %+v", job)
+				}
+			case "empty-with-schema":
+				if job.Status != "failed" || job.Code != "invalid_model_output" || job.Output != "" || len(job.JSON) != 0 {
+					t.Fatalf("expected schema validation to reject an empty result, got %+v", job)
+				}
+			}
+		})
 	}
 }
 

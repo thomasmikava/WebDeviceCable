@@ -357,6 +357,10 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 			failRun(errors.New("native turn identifier missing"))
 			return
 		}
+		// Phase comes from the item lifecycle. Delta events only carry the item ID.
+		assistantPhases := map[string]string{}
+		var streamingItem, unphasedAnswer string
+		var finalAnswer *string
 		for active != nil {
 			m, e := rpc.receive(active.Run.ctx)
 			if e != nil {
@@ -366,6 +370,7 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 			var p struct {
 				ThreadID string `json:"threadId"`
 				TurnID   string `json:"turnId"`
+				ItemID   string `json:"itemId"`
 				Delta    string `json:"delta"`
 				Turn     struct {
 					ID     string `json:"id"`
@@ -379,7 +384,9 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 					Last TokenUsage `json:"last"`
 				} `json:"tokenUsage"`
 				Item struct {
+					ID         string `json:"id"`
 					Type       string `json:"type"`
+					Phase      string `json:"phase"`
 					Server     string `json:"server"`
 					PluginID   string `json:"pluginId"`
 					AppContext struct {
@@ -419,9 +426,22 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 				active.Run.mu.Unlock()
 			case "item/completed":
 				if p.Item.Type == "agentMessage" {
-					output, _, _, _, _, _ := active.Run.snapshot()
-					if output == "" && p.Item.Text != "" {
-						active.Run.Write([]byte(p.Item.Text))
+					phase := p.Item.Phase
+					if phase == "" {
+						phase = assistantPhases[p.Item.ID]
+					}
+					delete(assistantPhases, p.Item.ID)
+					streamingItem = p.Item.ID
+					active.Run.setOutput(p.Item.Text, false)
+					// Keep one extra byte so the selected answer still reports overflow.
+					switch phase {
+					case "final_answer":
+						text := strings.Clone(p.Item.Text[:min(len(p.Item.Text), active.Run.outputLimit()+1)])
+						finalAnswer = &text
+					case "":
+						// Older clients and some models omit phase. Use the last
+						// completed unphased item if there is no explicit answer.
+						unphasedAnswer = strings.Clone(p.Item.Text[:min(len(p.Item.Text), active.Run.outputLimit()+1)])
 					}
 				}
 				if p.Item.Type == "imageGeneration" {
@@ -450,9 +470,15 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 					active.Run.mu.Unlock()
 				}
 			case "item/agentMessage/delta":
-				active.Run.Write([]byte(p.Delta))
+				if p.ItemID != streamingItem {
+					streamingItem = p.ItemID
+					active.Run.setOutput("", false)
+				}
+				active.Run.appendProgress(p.Delta)
 			case "item/started":
 				switch p.Item.Type {
+				case "agentMessage":
+					assistantPhases[p.Item.ID] = p.Item.Phase
 				case "dynamicToolCall":
 					if active == nil || len(a.conversationTools(c, active.JobID)) == 0 {
 						failRun(fail(403, "permission_denied", "No app tools were authorized for this mode."))
@@ -510,11 +536,13 @@ func (a *App) codexLoop(ctx context.Context, c *commandConversation, dir string,
 						return
 					}
 				}
+				output := unphasedAnswer
+				if finalAnswer != nil {
+					output = *finalAnswer
+				}
+				active.Run.setOutput(output, true)
 				if len(active.Schema) > 0 {
-					active.Run.mu.Lock()
-					output, truncated := string(active.Run.output), active.Run.truncated
-					active.Run.mu.Unlock()
-					if truncated {
+					if len(output) > active.Run.outputLimit() {
 						failRun(errors.New("structured output exceeded the output limit"))
 						return
 					}

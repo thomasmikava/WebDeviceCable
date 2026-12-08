@@ -650,8 +650,11 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 					failRun(fail(403, "permission_denied", "Claude Code attempted a tool outside Restricted mode."))
 					return
 				}
+				if event.Event.Type == "message_start" {
+					active.Run.setOutput("", false)
+				}
 				if event.Event.Delta.Type == "text_delta" {
-					active.Run.Write([]byte(event.Event.Delta.Text))
+					active.Run.appendProgress(event.Event.Delta.Text)
 				}
 			case "assistant":
 				var output strings.Builder
@@ -671,7 +674,7 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 				empty := len(active.Run.output) == 0
 				active.Run.mu.Unlock()
 				if empty {
-					active.Run.Write([]byte(output.String()))
+					active.Run.appendProgress(output.String())
 				}
 			case "result":
 				if event.IsError || event.Subtype != "success" {
@@ -679,28 +682,22 @@ func (a *App) claudeLoop(ctx context.Context, c *commandConversation, dir string
 					failRun(claudeFailure(event))
 					return
 				}
-				if event.Result != "" {
-					active.Run.mu.Lock()
-					active.Run.output = nil
-					active.Run.mu.Unlock()
-					active.Run.Write([]byte(event.Result))
-				}
+				active.Run.setOutput(event.Result, true)
 				active.Run.mu.Lock()
-				output, truncated := string(active.Run.output), active.Run.truncated
 				input := event.Usage.Input + event.Usage.Created + event.Usage.Cached
 				active.Run.usage = &TokenUsage{Input: input, Cached: event.Usage.Cached, Output: event.Usage.Output, Total: input + event.Usage.Output}
 				active.Run.mu.Unlock()
 				if len(active.Schema) > 0 {
-					if truncated {
+					if len(event.Result) > active.Run.outputLimit() {
 						failRun(fail(503, "invalid_model_output", "Structured output exceeded the output limit."))
 						return
 					}
-					if err = validateJSONOutput(active.Schema, output); err != nil {
+					if err = validateJSONOutput(active.Schema, event.Result); err != nil {
 						failRun(fail(503, "invalid_model_output", err.Error()))
 						return
 					}
 					active.Run.mu.Lock()
-					active.Run.jsonOutput = json.RawMessage(output)
+					active.Run.jsonOutput = json.RawMessage(event.Result)
 					active.Run.mu.Unlock()
 				}
 				finish(nil, nil)
