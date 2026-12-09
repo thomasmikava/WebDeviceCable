@@ -15,12 +15,13 @@ import (
 )
 
 type AIProgram struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Type       string   `json:"type"`
-	Executable string   `json:"executable,omitempty"`
-	Arguments  []string `json:"arguments,omitempty"`
-	ProfileDir string   `json:"profileDir,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type"`
+	Executable    string   `json:"executable,omitempty"`
+	Arguments     []string `json:"arguments,omitempty"`
+	ProfileDir    string   `json:"profileDir,omitempty"`
+	MaxConcurrent int      `json:"maxConcurrent,omitempty"`
 }
 
 func defaultPrograms() map[string]AIProgram {
@@ -54,6 +55,14 @@ func (a *App) programHashes() map[string]string {
 	out := map[string]string{}
 	for _, p := range a.programList() {
 		out[p.ID] = p.hash()
+	}
+	return out
+}
+
+func (a *App) programEditHashes() map[string]string {
+	out := map[string]string{}
+	for _, p := range a.programList() {
+		out[p.ID] = p.editHash()
 	}
 	return out
 }
@@ -134,7 +143,12 @@ func customAction(p AIProgram, continuing bool) configuredAction {
 	return configuredAction{Action: Action{ID: p.ID, Title: p.Name, Exec: args, Timeout: 600, MaxConcurrent: 4, Session: &ActionSession{Protocol: "jsonl", IdleTimeout: 60}}, program: &p, continuing: continuing}
 }
 func (p AIProgram) hash() string {
-	p.Name = "" // Renames preserve grants, routes and conversations.
+	// Display and scheduling changes preserve grants, routes and conversations.
+	p.Name = ""
+	p.MaxConcurrent = 0
+	return p.editHash()
+}
+func (p AIProgram) editHash() string {
 	b, _ := json.Marshal(p)
 	return digest(string(b))
 }
@@ -153,6 +167,9 @@ func validateProgram(p AIProgram) error {
 	}
 	if strings.TrimSpace(p.Name) == "" || len(p.Name) > 100 || !utf8.ValidString(p.Name) || strings.ContainsAny(p.Name, "\x00\r\n") {
 		return fail(400, "invalid_program", "Use a display name of 1–100 bytes.")
+	}
+	if p.MaxConcurrent < 0 {
+		return fail(400, "invalid_program", "Use a positive slot limit or leave it blank.")
 	}
 	if len(p.Arguments) > 31 || len(p.Executable) > 4096 || len(p.ProfileDir) > 4096 || strings.ContainsAny(p.Executable+p.ProfileDir, "\x00\r\n") || !utf8.ValidString(p.Executable+p.ProfileDir) {
 		return fail(400, "invalid_program", "Use valid executable and profile paths.")
@@ -367,7 +384,7 @@ func (a *App) programRoutes(mux *http.ServeMux, control func(func(http.ResponseW
 		if !ok {
 			return fail(404, "not_found", "AI program not found.")
 		}
-		if expected := r.Header.Get("If-Match"); expected != "" && expected != old.hash() {
+		if expected := r.Header.Get("If-Match"); expected != "" && expected != old.editHash() && expected != old.hash() {
 			return fail(409, "program_changed", "This entry changed in another panel. Reopen it before saving.")
 		}
 		if err := a.editProgram(p); err != nil {

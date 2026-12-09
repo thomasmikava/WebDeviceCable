@@ -120,8 +120,9 @@ func TestNamedProgramsExecuteSeparateProfilesAndPinAccounts(t *testing.T) {
 	if one.Profile != work.ProfileDir || one.Model != "fixture" || one.Reasoning != "high" {
 		t.Fatalf("selected configuration ignored: %+v", one)
 	}
-	// A rename changes neither the selection nor the live conversation.
+	// Display and slot settings leave the existing grant and live worker usable.
 	work.Name = "Renamed work"
+	work.MaxConcurrent = 1
 	f.a.mu.Lock()
 	err := f.a.editProgram(work)
 	f.a.mu.Unlock()
@@ -137,7 +138,7 @@ func TestNamedProgramsExecuteSeparateProfilesAndPinAccounts(t *testing.T) {
 	}
 	_ = json.Unmarshal([]byte(job.Output), &two)
 	if job.Status != "completed" || two.PID != one.PID || len(two.History) != 2 {
-		t.Fatalf("rename broke continuing conversation: %+v", job)
+		t.Fatalf("program preferences broke continuing conversation: %+v", job)
 	}
 	other := f.job(t, origin, token, lease, "named-other-program", map[string]any{"kind": "action", "group": "review", "prompt": "Personal"})
 	job = waitClaudeJob(t, f, other, func(j *Job) bool { return terminal(j.Status) })

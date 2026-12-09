@@ -133,6 +133,7 @@ type Job struct {
 	Billing         string                `json:"billing"`
 	Revision        uint64                `json:"revision"`
 	CreatedAt       time.Time             `json:"createdAt"`
+	QueuedAt        *time.Time            `json:"queuedAt,omitempty"`
 	StartedAt       *time.Time            `json:"startedAt,omitempty"`
 	FinishedAt      *time.Time            `json:"finishedAt,omitempty"`
 	ActionHash      string                `json:"actionHash,omitempty"`
@@ -190,8 +191,21 @@ func terminal(s string) bool {
 	}
 	return false
 }
+func (j *Job) enqueue(now time.Time) {
+	j.Status = "queued"
+	j.QueuedAt = &now
+}
+
+func (j *Job) queueTime() time.Time {
+	if j.QueuedAt != nil {
+		return *j.QueuedAt
+	}
+	return j.CreatedAt
+}
+
 func finish(j *Job, status, code, detail string, now time.Time) {
 	j.Status = status
+	j.QueuedAt = nil
 	j.Code = code
 	j.Detail = detail
 	j.FinishedAt = &now
@@ -222,6 +236,7 @@ func publicJob(j *Job) Job {
 	c.Request.Tools = nil
 	c.ActionHash = ""
 	c.LeaseID = ""
+	c.QueuedAt = nil
 	c.Plan = nil
 	c.Diagnostic = ""
 	return c

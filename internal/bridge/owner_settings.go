@@ -9,6 +9,8 @@ import (
 
 const approvalWaitLimit = 10 * time.Minute
 const maxRetentionSeconds = 365 * 24 * 3600
+const defaultDeviceSlots = 4
+const defaultQueueWaitSeconds = 600
 
 // Minimal in-memory notification notices also cover history opt-out failures.
 type FailureNotice struct {
@@ -37,19 +39,39 @@ type OwnerSettings struct {
 	History                 *HistoryPolicy   `json:"history,omitempty"`
 	OutputBytes             int              `json:"outputBytes"`
 	ConnectionExpirySeconds int              `json:"connectionExpirySeconds"`
+	MaxConcurrent           *int             `json:"maxConcurrent,omitempty"`
+	MaximumQueueSeconds     int              `json:"maximumQueueSeconds,omitempty"`
 }
 type ConnectionOverrides struct {
 	MaximumRequestSeconds   *int `json:"maximumRequestSeconds,omitempty"`
 	OutputBytes             *int `json:"outputBytes,omitempty"`
 	ConnectionExpirySeconds *int `json:"connectionExpirySeconds,omitempty"`
 	MuteNotifications       bool `json:"muteNotifications,omitempty"`
+	MaxConcurrent           int  `json:"maxConcurrent,omitempty"`
 }
 
 func ownerSettings(s *State) OwnerSettings {
+	o := OwnerSettings{MaximumRequestSeconds: 600}
 	if s.OwnerSettings != nil {
-		return *s.OwnerSettings
+		o = *s.OwnerSettings
 	}
-	return OwnerSettings{MaximumRequestSeconds: 600}
+	if o.MaxConcurrent == nil {
+		limit := defaultDeviceSlots
+		o.MaxConcurrent = &limit
+	}
+	if o.MaximumQueueSeconds == 0 {
+		o.MaximumQueueSeconds = defaultQueueWaitSeconds
+	}
+	return o
+}
+
+func (o OwnerSettings) valid() bool {
+	return o.MaximumRequestSeconds >= 1 && o.MaximumRequestSeconds <= 3600 &&
+		(o.MaxConcurrent == nil || *o.MaxConcurrent >= 0) &&
+		o.MaximumQueueSeconds >= 0 && o.MaximumQueueSeconds <= maxRetentionSeconds &&
+		validConnectionExpiry(o.ConnectionExpirySeconds) &&
+		(o.OutputBytes == 0 || o.OutputBytes >= 4096 && o.OutputBytes <= 2<<20) &&
+		o.History != nil && validHistoryPolicy(*o.History)
 }
 func validHistoryPolicy(p HistoryPolicy) bool {
 	return (p.Mode == "keep" || p.Mode == "discard") && p.Seconds == 0 || p.Mode == "for" && p.Seconds >= 1 && p.Seconds <= maxRetentionSeconds
@@ -85,7 +107,7 @@ func (a *App) maximumRequestSeconds(p *Pairing) int {
 	return n
 }
 func validOverrides(o ConnectionOverrides) bool {
-	return (o.MaximumRequestSeconds == nil || *o.MaximumRequestSeconds >= 1 && *o.MaximumRequestSeconds <= 3600) && (o.OutputBytes == nil || *o.OutputBytes >= 4096 && *o.OutputBytes <= 2<<20) && (o.ConnectionExpirySeconds == nil || validConnectionExpiry(*o.ConnectionExpirySeconds))
+	return o.MaxConcurrent >= 0 && (o.MaximumRequestSeconds == nil || *o.MaximumRequestSeconds >= 1 && *o.MaximumRequestSeconds <= 3600) && (o.OutputBytes == nil || *o.OutputBytes >= 4096 && *o.OutputBytes <= 2<<20) && (o.ConnectionExpirySeconds == nil || validConnectionExpiry(*o.ConnectionExpirySeconds))
 }
 func validConnectionExpiry(n int) bool { return n == 0 || n >= 3600 && n <= maxRetentionSeconds }
 func (a *App) pairingExpiresAt(s *State, p *Pairing) *time.Time {
@@ -153,8 +175,15 @@ func (a *App) ownerSettingRoutes(mux *http.ServeMux, control func(func(http.Resp
 			return fail(409, "settings_changed", "Settings changed. Reopen Settings and review them.")
 		}
 		o := in.Settings
-		if o.MaximumRequestSeconds < 1 || o.MaximumRequestSeconds > 3600 || o.OutputBytes != 0 && (o.OutputBytes < 4096 || o.OutputBytes > 2<<20) || !validConnectionExpiry(o.ConnectionExpirySeconds) || o.History == nil || !validHistoryPolicy(*o.History) {
-			return fail(400, "invalid_settings", "Check the duration, history and output limits.")
+		if !o.valid() {
+			return fail(400, "invalid_settings", "Check the slot, duration, history and output limits.")
+		}
+		current := ownerSettings(&a.state)
+		if o.MaxConcurrent == nil {
+			o.MaxConcurrent = current.MaxConcurrent
+		}
+		if o.MaximumQueueSeconds == 0 {
+			o.MaximumQueueSeconds = current.MaximumQueueSeconds
 		}
 		if o.Default != nil {
 			if o.Default.Action != "" {

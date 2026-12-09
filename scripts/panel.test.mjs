@@ -208,7 +208,8 @@ function historyAccessPanel(){
   p.run('makeDialog=makeDialogImpl;refresh=async()=>{};state.commands=[];state.programs=[];openConnectionSettings({id:"pair",name:"Writer",permissionsRevision:3,requestHistory:"global"});');
   const descendants=node=>[node,...(node.children??[]).filter(child=>child instanceof Element).flatMap(descendants)];
   const all=descendants(dialog),select=all.find(node=>node.tagName==='SELECT'),save=all.find(node=>node.attrs['data-action']==='Save changes');
-  return {...p,dialog,select,save};
+  const slots=all.find(node=>node.attrs['aria-label']==='App slot limit');
+  return {...p,dialog,select,save,slots};
 }
 test('Connection settings stage history in their own draft and cancellation of purge confirmation preserves it',async()=>{
   const p=historyAccessPanel();let writes=0;
@@ -221,6 +222,17 @@ test('Connection settings save a confirmed history override with its revision an
   p.context.apiImpl=async(path,init)=>{const body=JSON.parse(init.body);writes.push({path,body});return {permissionSaveId:body.permissionSaveId,requestHistory:'discard'};};
   p.run('api=apiImpl;confirmAction=async()=>true;');p.select.value='discard';p.select.onchange();await p.save.onclick();
   assert.equal(writes[0].path,'/pairings/pair');assert.equal(writes[0].body.requestHistory,'discard');assert.equal(writes[0].body.confirmDiscard,true);assert.equal(writes[0].body.expectedPermissionsRevision,3);assert.match(writes[0].body.permissionSaveId,/^[a-f0-9]{64}$/);assert.equal(writes[0].body.automatic,undefined);
+});
+test('Connection settings expose and save the optional app slot limit',async()=>{
+  const p=historyAccessPanel(),writes=[];
+  p.context.apiImpl=async(path,init)=>{writes.push({path,body:JSON.parse(init.body)});return {};};
+  p.run('api=apiImpl;');
+  assert.equal(p.slots.value,'');
+  p.slots.value='2';p.slots.oninput();assert.equal(p.save.disabled,false);
+  p.slots.value='';p.slots.oninput();assert.equal(p.save.disabled,true);
+  p.slots.value='2';p.slots.oninput();await p.save.onclick();
+  assert.equal(writes[0].path,'/pairings/pair');
+  assert.deepEqual(writes[0].body.overrides,{maxConcurrent:2});
 });
 
 test('shared quantity control restricts units, validates bounds and stores canonical values',()=>{

@@ -63,7 +63,7 @@
             <div class="setting-row test-setting"><div><strong>Connection test</strong><small>No AI is called.</small></div><button id="run-test" class="button secondary">Run test</button></div>
           </div></section>
         </div>
-        <section class="settings-card owner-settings-card" aria-labelledby="owner-settings-title"><div class="section-heading"><h2 id="owner-settings-title">Defaults for connections</h2></div><p class="muted">Used unless a connection has its own settings. Changes below apply when you save defaults.</p><div id="owner-settings"></div></section>
+        <section class="settings-card owner-settings-card" aria-labelledby="owner-settings-title"><div class="section-heading"><h2 id="owner-settings-title">Scheduling and defaults</h2></div><div id="owner-settings"></div></section>
         <section class="provider-section" aria-labelledby="providers-title"><div class="section-heading"><h2 id="providers-title">AI programs</h2><div class="actions"><button id="check-clients" class="text-button">Check all</button><button id="add-ai-program" class="button secondary">Add AI program</button></div></div><p class="muted">Choose an installation and sign-in for each connection or workflow. Default entries detect your installed clients automatically.</p><div id="provider-list" class="provider-list"></div><div id="restore-ai-defaults" class="actions"></div></section>
         <section class="settings-card update-card" aria-labelledby="updates-title">
           <div class="section-heading"><h2 id="updates-title">Updates</h2><span id="installed-version" class="muted"></span></div>
@@ -148,6 +148,8 @@
     <label id="ai-program-args">Arguments · one per line<textarea name="arguments" rows="3"></textarea></label>
     <div class="program-field"><label>Profile / config directory · optional<input name="profileDir" placeholder="Absolute path to a separate profile" aria-describedby="ai-program-profile-help"></label>
     <small id="ai-program-profile-help">Codex uses CODEX_HOME; Claude Code uses CLAUDE_CONFIG_DIR. Sign in through that client's own login flow. WDC never copies credentials.</small></div>
+    <div class="program-field"><label>Profile slot limit<input name="maxConcurrent" type="number" min="1" max="9007199254740991" step="1" placeholder="No limit" aria-describedby="ai-program-slots-help"></label>
+    <small id="ai-program-slots-help">Maximum parallel work across apps using this program. Leave blank for no profile limit.</small></div>
     <p id="ai-program-warning" class="consent-line" hidden>Custom programs must implement the WDC interface or use a wrapper. They run with your OS account's file and network permissions. Each connection needs an explicit grant; native sandbox guarantees do not apply.</p>
     <p class="muted">Changing executable, integration, arguments or profile ends affected requests and conversations. A changed account requires reconnecting affected applications.</p>
   </div><div class="dialog-actions program-edit-actions"><button id="remove-ai-program" class="text-button danger" type="button" hidden>Remove program</button><button id="reset-ai-program" class="text-button" type="button" hidden>Reset to automatic detection</button><div class="dialog-decisions"><button class="button secondary" type="button" data-cancel-dialog="close-ai-program">Cancel</button><button class="button primary" type="submit">Save AI program</button></div></div></form>

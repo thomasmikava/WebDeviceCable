@@ -130,7 +130,7 @@ func Open(dir string) (*App, error) {
 		a.state.OwnerSettings = &o
 	}
 	o := a.state.OwnerSettings
-	if o.MaximumRequestSeconds < 1 || o.MaximumRequestSeconds > 3600 || !validConnectionExpiry(o.ConnectionExpirySeconds) || o.OutputBytes != 0 && (o.OutputBytes < 4096 || o.OutputBytes > 2<<20) || o.History == nil || !validHistoryPolicy(*o.History) {
+	if !o.valid() {
 		return nil, errors.New("invalid owner settings; preserved for recovery")
 	}
 	var identityErr error
@@ -416,6 +416,8 @@ func (a *App) tick() error {
 		}
 	}
 	e := a.update(func(s *State) error {
+		settings := ownerSettings(s)
+		queueWait := time.Duration(settings.MaximumQueueSeconds) * time.Second
 		a.expireConnections(s, now)
 		a.reconcileConversations(s, now)
 		for _, j := range s.Jobs {
@@ -431,8 +433,10 @@ func (a *App) tick() error {
 				finish(j, "cancelled", "tab_disconnected", "The requesting app tab stopped its lease. No other tab's jobs are affected.", now)
 			case p == nil || p.Revoked:
 				finish(j, "cancelled", "app_revoked", "Application access was revoked.", now)
-			case j.StartedAt == nil && now.Sub(j.CreatedAt) >= approvalWaitLimit:
-				finish(j, "timed_out", "approval_expired", "Approval or queue waiting exceeded 10 minutes.", now)
+			case j.Status == "awaiting_approval" && now.Sub(j.CreatedAt) >= approvalWaitLimit:
+				finish(j, "timed_out", "approval_expired", "Approval waiting exceeded 10 minutes.", now)
+			case j.Status == "queued" && now.Sub(j.queueTime()) >= queueWait:
+				finish(j, "timed_out", "queue_deadline_exceeded", "The request exceeded the device’s maximum queue wait.", now)
 			case j.StartedAt != nil && executionRemaining(j, now) <= 0:
 				finish(j, "timed_out", "deadline_exceeded", "The request timed out.", now)
 			case !s.Enabled || p.Paused:
@@ -527,24 +531,30 @@ func (a *App) tick() error {
 			}
 		}
 		active := 0
-		counts := map[string]int{}
+		appSlots := map[string]int{}
+		programSlots := map[string]int{}
+		commandSlots := map[string]int{}
+		reserveSlot := func(pairing, program, command string) {
+			active++
+			appSlots[pairing]++
+			programSlots[program]++
+			commandSlots[command]++
+		}
 		liveSessions := map[string]bool{}
 		for id, runtime := range a.conversations {
 			ended, _ := runtime.status()
 			if !ended {
-				active++
 				liveSessions[id] = true
 				if c := s.Conversations[id]; c != nil && c.Plan != nil {
-					counts[c.Plan.Action]++
+					reserveSlot(c.PairingID, c.Plan.Provider, c.Plan.Action)
+				} else {
+					reserveSlot("", "", "")
 				}
 			}
 		}
 		for _, j := range s.Jobs {
-			if j.Status == "running" && j.Request.ConversationID == "" {
-				active++
-				if jobKind(j) == "command" {
-					counts[jobAction(j)]++
-				}
+			if j.Status == "running" && !liveSessions[j.Request.ConversationID] {
+				reserveSlot(j.PairingID, jobProvider(j), jobAction(j))
 			}
 		}
 		for _, j := range s.Jobs {
@@ -556,39 +566,37 @@ func (a *App) tick() error {
 				continue
 			}
 			existingSession := j.Request.ConversationID != "" && liveSessions[j.Request.ConversationID]
-			if !existingSession && active >= 4 {
+			provider, command := jobProvider(j), jobAction(j)
+			if !existingSession && (slotsFull(active, *settings.MaxConcurrent) ||
+				slotsFull(appSlots[j.PairingID], p.Overrides.MaxConcurrent) ||
+				slotsFull(programSlots[provider], s.Programs[provider].MaxConcurrent)) {
 				continue
 			}
 			if jobKind(j) == "command" {
-				if e := a.authorizeAction(p, jobAction(j), j.ActionHash); e != nil {
+				if e := a.authorizeAction(p, command, j.ActionHash); e != nil {
 					finish(j, "blocked", "command_access_changed", "Review this website's command access in WebDeviceCable.", now)
 					continue
 				}
-				if !existingSession && counts[jobAction(j)] >= a.actions[jobAction(j)].MaxConcurrent {
+				if !existingSession && commandSlots[command] >= a.actions[command].MaxConcurrent {
 					continue
 				}
-				if !existingSession {
-					counts[jobAction(j)]++
-					if j.Request.ConversationID != "" {
-						liveSessions[j.Request.ConversationID] = true
-					}
-				}
 			} else if jobKind(j) != "connection-test" {
-				if err := a.nativeAvailable(p, jobProvider(j), jobKind(j)); err != nil {
+				if err := a.nativeAvailable(p, provider, jobKind(j)); err != nil {
 					var issue *apiError
 					errors.As(err, &issue)
 					finish(j, "blocked", issue.Code, issue.Message, now)
 					continue
 				}
-				if j.Request.ConversationID != "" {
-					liveSessions[j.Request.ConversationID] = true
-				}
 			}
 			j.Status = "running"
+			j.QueuedAt = nil
 			j.StartedAt = &now
 			j.Revision++
 			if !existingSession {
-				active++
+				reserveSlot(j.PairingID, provider, command)
+				if j.Request.ConversationID != "" {
+					liveSessions[j.Request.ConversationID] = true
+				}
 			}
 		}
 		a.reconcileConversations(s, now)
@@ -598,4 +606,8 @@ func (a *App) tick() error {
 		a.syncCommands()
 	}
 	return e
+}
+
+func slotsFull(used, limit int) bool {
+	return limit > 0 && used >= limit
 }

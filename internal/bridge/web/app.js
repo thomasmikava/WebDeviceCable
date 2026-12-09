@@ -836,10 +836,11 @@ void boot();
 
 let editingAIProgram,programAccessPairID;
 function openAIProgram(program){
-  editingAIProgram=program?{...program,expectedHash:state.programHashes?.[program.id]}:null;
+  editingAIProgram=program?{...program,expectedHash:state.programEditHashes?.[program.id]??state.programHashes?.[program.id]}:null;
   const form=$('ai-program-form');form.reset();
   $('ai-program-title').textContent=program?'Edit AI program':'Add AI program';
   for(const key of ['name','type','executable','profileDir'])form.elements.namedItem(key).value=program?.[key] ?? (key==='type'?'codex':'');
+  form.elements.namedItem('maxConcurrent').value=program?.maxConcurrent||'';
   form.elements.namedItem('arguments').value=(program?.arguments ?? []).join('\n');
   form.elements.namedItem('type').disabled=!!program && Object.hasOwn(defaultProgramNames,program.id);
   $('reset-ai-program').hidden=!program || !Object.hasOwn(defaultProgramNames,program.id);
@@ -864,7 +865,7 @@ $('reset-ai-program').onclick=()=>{
 };
 $('ai-program-form').onsubmit=action(async()=>{
   const form=$('ai-program-form'),value=key=>form.elements.namedItem(key).value.trim();
-  const program={...(editingAIProgram?{id:editingAIProgram.id}:{}),name:value('name'),type:value('type'),executable:value('executable'),profileDir:value('profileDir'),arguments:value('type')==='custom'?form.elements.namedItem('arguments').value.split('\n').filter(line=>line!==''):[]};
+  const program={...(editingAIProgram?{id:editingAIProgram.id}:{}),name:value('name'),type:value('type'),executable:value('executable'),profileDir:value('profileDir'),arguments:value('type')==='custom'?form.elements.namedItem('arguments').value.split('\n').filter(line=>line!==''):[],maxConcurrent:Number(value('maxConcurrent'))};
   const changed=editingAIProgram && ['type','executable','profileDir','arguments'].some(key=>JSON.stringify(program[key] || (key==='arguments'?[]:''))!==JSON.stringify(editingAIProgram[key] || (key==='arguments'?[]:'')));
   if(changed&&!await confirmAction('Change AI program configuration?','Affected requests and conversations will end. If the account changes, affected applications must reconnect explicitly.','Save configuration'))return;
   const saved=await api(editingAIProgram?`/programs/${editingAIProgram.id}`:'/programs',{method:editingAIProgram?'PUT':'POST',headers:editingAIProgram?.expectedHash?{'If-Match':editingAIProgram.expectedHash}:{},body:JSON.stringify(program)});
@@ -1173,7 +1174,7 @@ function connectionReview(info,key) {
 const durationUnits={seconds:1,minutes:60,hours:3600,days:86400},sizeUnits={KB:1024,MB:1048576};
 let quantityID=0,ownerSettingsDraft;
 window.addEventListener('beforeunload',event=>{if(ownerSettingsDraft?.dirty){event.preventDefault();event.returnValue='';}});
-function settingsValue(){return {maximumRequestSeconds:600,outputBytes:0,connectionExpirySeconds:0,...state.settings,history:state.settings?.history??{mode:state.keepRequestHistory===false?'discard':'keep'}};}
+function settingsValue(){return {maximumRequestSeconds:600,maximumQueueSeconds:600,maxConcurrent:4,outputBytes:0,connectionExpirySeconds:0,...state.settings,history:state.settings?.history??{mode:state.keepRequestHistory===false?'discard':'keep'}};}
 function resolvedQuantity(value,units=durationUnits){
   const entries=Object.entries(units).reverse();
   const [unit,factor]=entries.find(([,factor])=>value>=factor&&value%factor===0)??Object.entries(units)[0];
@@ -1193,6 +1194,19 @@ function quantityControl(label,value,units,min,max,onchange=()=>{}){
   number.oninput=()=>update();unit.onchange=()=>{if(number.value.trim()!==''&&Number.isFinite(Number(number.value)))number.value=String(Number(number.value)*units[previousUnit]/units[unit.value]);previousUnit=unit.value;update();};
   const node=el('div',{class:'quantity-control'},el('div',{class:'quantity-fields'},number,selectWrap(unit)),hint);
   const result={node,read,valid,update,number,unit};update(true);return result;
+}
+function slotLimitControl(label,value,onchange){
+  const id=`slots-${++quantityID}`;
+  const number=el('input',{id,type:'number',min:'1',max:String(Number.MAX_SAFE_INTEGER),step:'1',placeholder:'No limit','aria-label':label,'aria-describedby':`${id}-help`,'data-permission-edit':''});
+  number.value=value?String(value):'';
+  number.oninput=onchange;
+  return {
+    number,
+    helpId:`${id}-help`,
+    read:()=>Number(number.value),
+    valid:()=>number.validity?.valid??true,
+    reset:()=>{number.value='';}
+  };
 }
 function globalHistoryPolicy(){return settingsValue().history;}
 function connectionHistoryPolicy(pair,value=pair.requestHistory||'global',seconds=pair.historySeconds){return value==='global'?globalHistoryPolicy():{mode:value,seconds:value==='for'?seconds:undefined};}
@@ -1222,7 +1236,7 @@ function historyNeedsConfirmation(pair,value,seconds){return retentionReduced(co
 function confirmHistoryOff(name,policy=globalHistoryPolicy()){return confirmAction(name?`Reduce request history · ${name}?`:'Reduce request history?',`New policy: ${policyLabel(policy)}. ${name?'This connection’s':'Connections using the global setting will follow this policy. Their'} saved finished requests, output and files ${policy.mode==='discard'?'will be removed':'older than '+resolvedQuantity(policy.seconds)+' will be removed'}. Active requests and open session context stay available. This cannot be undone.`,'Save and remove history',true,'Keep editing');}
 function hasConnectionOverrides(pair){return Object.keys(pair.overrides??{}).some(key=>pair.overrides[key]!==null&&pair.overrides[key]!==false)||(pair.requestHistory&&pair.requestHistory!=='global')||!!pair.routing?.default||Object.keys(pair.routing?.groups??{}).length>0;}
 function connectionOverrideLabels(pair){
-  const labels={maximumRequestSeconds:'request time',outputBytes:'output size',connectionExpirySeconds:'connection expiry',muteNotifications:'muted notifications'};
+  const labels={maximumRequestSeconds:'request time',outputBytes:'output size',connectionExpirySeconds:'connection expiry',muteNotifications:'muted notifications',maxConcurrent:'app slot limit'};
   return [...Object.entries(pair.overrides??{}).filter(([,value])=>value!==null&&value!==false).map(([key])=>labels[key]||key),...(pair.requestHistory&&pair.requestHistory!=='global'?['request history']:[]),...(pair.routing?.default||Object.keys(pair.routing?.groups??{}).length?['program and model']:[])];
 }
 function overrideControl(label,key,pair,globalValue,units,min,max,onchange){
@@ -1239,13 +1253,14 @@ function connectionOverrideControls(pair,onchange){
   const max=overrideControl('Maximum request time','maximumRequestSeconds',pair,o.maximumRequestSeconds,{seconds:1,minutes:60,hours:3600},1,3600,onchange);
   const output=overrideControl('Output size limit','outputBytes',pair,o.outputBytes||state.effectiveOutputBytes||1048576,sizeUnits,4096,2097152,onchange);
   const expiry=overrideControl('Connection expiry','connectionExpirySeconds',pair,o.connectionExpirySeconds,{hours:3600,days:86400},3600,31536000,onchange);
-  max.node.append(el('small',{class:'field-hint'},'Time allowed to run a request, excluding time waiting for approval.'));
+  const slots=slotLimitControl('App slot limit',pair.overrides?.maxConcurrent,onchange);
+  max.node.append(el('small',{class:'field-hint'},'Time allowed once a request starts running.'));
   output.node.append(el('small',{class:'field-hint'},'Maximum output saved for each request.'));
   expiry.node.append(el('small',{class:'field-hint'},'Disconnect after this long without requests. Applies to existing connections too; expired apps must connect again. Active requests finish first.'));
   const id=`mute-help-${++quantityID}`,mute=el('button',{type:'button',class:'toggle',role:'switch','aria-label':'Mute notifications','aria-checked':String(!!pair.overrides?.muteNotifications),'aria-describedby':id,'data-permission-edit':''},el('span'));
   let muted=!!pair.overrides?.muteNotifications;mute.onclick=()=>{muted=!muted;mute.setAttribute('aria-checked',String(muted));onchange();};
-  const reset=()=>{for(const control of [max,output,expiry])control.reset();muted=false;mute.setAttribute('aria-checked','false');onchange();};
-  return {reset,max,output,expiry,mute,node:el('div',{class:'owner-fields'},max.node,output.node,expiry.node,el('div',{class:'setting-row'},el('div',{},el('strong',{},'Mute notifications'),el('small',{},'Stop desktop alerts and sound for this connection.'),el('small',{id,'data-notification-resolution':''},notificationResolution())),mute)),read:()=>Object.fromEntries(Object.entries({maximumRequestSeconds:max.read(),outputBytes:output.read(),connectionExpirySeconds:expiry.read(),muteNotifications:muted?true:undefined}).filter(([,v])=>v!==undefined)),valid:()=>max.valid()&&output.valid()&&expiry.valid()};
+  const reset=()=>{for(const control of [max,output,expiry,slots])control.reset();muted=false;mute.setAttribute('aria-checked','false');onchange();};
+  return {reset,max,output,expiry,mute,slots,node:el('div',{class:'owner-fields'},max.node,output.node,expiry.node,el('div',{class:'setting-row'},el('div',{},el('strong',{},'Mute notifications'),el('small',{},'Stop desktop alerts and sound for this connection.'),el('small',{id,'data-notification-resolution':''},notificationResolution())),mute)),read:()=>Object.fromEntries(Object.entries({maximumRequestSeconds:max.read(),outputBytes:output.read(),connectionExpirySeconds:expiry.read(),muteNotifications:muted?true:undefined,maxConcurrent:slots.read()||undefined}).filter(([,v])=>v!==undefined)),valid:()=>max.valid()&&output.valid()&&expiry.valid()&&slots.valid()};
 }
 function renderOwnerSettings(){
   const catalog=JSON.stringify([state.providers,state.native,state.effectiveOutputBytes]);
@@ -1253,6 +1268,8 @@ function renderOwnerSettings(){
   const o=settingsValue(),draft={revision:state.settingsRevision??0,dirty:false,catalog};ownerSettingsDraft=draft;
   const unsaved=el('span',{class:'folder-unsaved',role:'status',hidden:''},'Unsaved changes');
   let save,reset;const changed=()=>{draft.dirty=true;unsaved.hidden=false;if(save)save.disabled=!valid();if(reset)reset.hidden=false;};
+  const slots=slotLimitControl('Device slot limit',o.maxConcurrent,changed);
+  const queue=quantityControl('Maximum queue wait',o.maximumQueueSeconds,durationUnits,1,31536000,changed);
   const time=quantityControl('Maximum request time',o.maximumRequestSeconds,{seconds:1,minutes:60,hours:3600},1,3600,changed);
   const history=historyControl({},changed,true);
   const output=quantityControl('Output size limit',o.outputBytes||state.effectiveOutputBytes||1048576,sizeUnits,4096,2097152,changed);
@@ -1267,13 +1284,14 @@ function renderOwnerSettings(){
   for(const [select,value]of [[model,o.default?.model],[reasoning,o.default?.reasoning]]){if(value&&![...select.options].some(option=>option.value===value))select.append(el('option',{value},value));select.value=value??'';if(select===model)fillReasoning();}
   fillModels();
   provider.onchange=()=>{model.value='';reasoning.value='';fillModels();changed();};model.onchange=()=>{reasoning.value='';fillReasoning();changed();};reasoning.onchange=changed;
-  const valid=()=>time.valid()&&history.valid()&&output.valid()&&(expiryMode.value==='never'||expiry.valid());
-  save=el('button',{type:'submit',class:'button primary'},'Save defaults');save.disabled=true;draft.dirty=false;
+  const valid=()=>slots.valid()&&queue.valid()&&time.valid()&&history.valid()&&output.valid()&&(expiryMode.value==='never'||expiry.valid());
+  save=el('button',{type:'submit',class:'button primary'},'Save settings');save.disabled=true;draft.dirty=false;
   reset=el('button',{type:'button',class:'button secondary',hidden:''},'Reload saved defaults');reset.onclick=async()=>{if(draft.dirty&&!await confirmAction('Reload saved defaults?','Your unsaved default settings will be replaced with the currently saved values.','Reload defaults',false,'Keep editing'))return;ownerSettingsDraft=undefined;renderOwnerSettings();$('owner-settings').querySelector('select')?.focus();};
-  const field=(label,q,help)=>el('div',{class:'owner-field'},el('label',{for:q.number.id},label),q.node,el('small',{class:'field-hint'},help));
-  const form=el('form',{class:'owner-fields'},el('label',{},'Default program',selectWrap(provider)),el('div',{class:'owner-field'},el('div',{class:'form-columns'},el('label',{},'Model',selectWrap(model)),el('label',{},'Reasoning',selectWrap(reasoning))),catalogHint),field('Maximum request time',time,'Time allowed to run a request, excluding time waiting for approval.'),history.node,field('Output size limit',output,'Maximum output saved for each request. Some programs may return less.'),el('div',{class:'owner-field'},el('label',{},'Connection expiry',selectWrap(expiryMode)),expiry.node,el('small',{class:'field-hint'},'Disconnect after this long without requests. Applies to existing connections too; expired apps must connect again. Active requests finish first.')),el('div',{class:'actions'},unsaved,reset,save));
+  const field=(label,q,help)=>el('div',{class:'owner-field'},el('label',{for:q.number.id},label),q.node??q.number,el('small',{id:q.helpId,class:'field-hint'},help));
+  const scheduling=el('div',{class:'form-columns'},field('Device slot limit',slots,'Applies across all apps and profiles. Leave blank for no device limit.'),field('Maximum queue wait',queue,'Time a request can wait after entering the queue.'));
+  const form=el('form',{class:'owner-fields'},scheduling,el('label',{},'Default program',selectWrap(provider)),el('div',{class:'owner-field'},el('div',{class:'form-columns'},el('label',{},'Model',selectWrap(model)),el('label',{},'Reasoning',selectWrap(reasoning))),catalogHint),field('Maximum request time',time,'Time allowed once a request starts running.'),history.node,field('Output size limit',output,'Maximum output saved for each request. Some programs may return less.'),el('div',{class:'owner-field'},el('label',{},'Connection expiry',selectWrap(expiryMode)),expiry.node,el('small',{class:'field-hint'},'Disconnect after this long without requests. Applies to existing connections too; expired apps must connect again. Active requests finish first.')),el('div',{class:'actions'},unsaved,reset,save));
   form.onsubmit=action(async event=>{event.preventDefault();if(!valid())return;const h=history.read(),reduced=retentionReduced(o.history,h);if(reduced&&!await confirmHistoryOff(undefined,h))return;
-    await api('/settings',{method:'PATCH',body:JSON.stringify({expectedRevision:draft.revision,confirmDiscard:reduced,settings:{maximumRequestSeconds:time.read(),history:h,outputBytes:output.read(),connectionExpirySeconds:expiryMode.value==='never'?0:expiry.read(),...(provider.value?{default:{provider:provider.value,model:model.value,reasoning:reasoning.value}}:{})}})});ownerSettingsDraft=undefined;notify('Defaults saved.','success');
+    await api('/settings',{method:'PATCH',body:JSON.stringify({expectedRevision:draft.revision,confirmDiscard:reduced,settings:{maxConcurrent:slots.read(),maximumQueueSeconds:queue.read(),maximumRequestSeconds:time.read(),history:h,outputBytes:output.read(),connectionExpirySeconds:expiryMode.value==='never'?0:expiry.read(),...(provider.value?{default:{provider:provider.value,model:model.value,reasoning:reasoning.value}}:{})}})});ownerSettingsDraft=undefined;notify('Settings saved.','success');
   });$('owner-settings').replaceChildren(form);
 }
 function renderLoginSetting(){
@@ -1694,8 +1712,9 @@ function openAppPermissions(pair,initialView='overview') {
   };
   const notifyNote=notificationResolution(),muteNote=notifyNote.startsWith('Browser notifications are on')?null:el('small',{'data-notification-resolution':''},notifyNote);
   const settingsList=settingsMode?el('div',{class:'connection-settings-list'},
+    settingRow('App slot limit',el('small',{id:overrides.slots.helpId},'Applies across this app’s workflows. Leave blank for no app limit.'),[overrides.slots.number],()=>overrides.slots.read()>0),
     settingRow('Request history','How long finished requests, output and files are kept.',[requestHistory.parentElement,history.quantity.node],()=>requestHistory.value!=='global'),
-    settingRow('Maximum request time','Run time allowed for one request, not counting approval.',[overrides.max.select.parentElement,overrides.max.q.node],()=>overrides.max.select.value!=='global'),
+    settingRow('Maximum request time','Time allowed once a request starts running.',[overrides.max.select.parentElement,overrides.max.q.node],()=>overrides.max.select.value!=='global'),
     settingRow('Output size limit','Most output saved for one request.',[overrides.output.select.parentElement,overrides.output.q.node],()=>overrides.output.select.value!=='global'),
     settingRow('Connection expiry','Disconnect after this long without requests. The app must connect again.',[overrides.expiry.select.parentElement,overrides.expiry.q.node],()=>overrides.expiry.select.value!=='global'),
     settingRow('Mute notifications',['No desktop alerts or sound for this connection.',muteNote],[overrides.mute],()=>overrides.mute.getAttribute('aria-checked')==='true',' toggle-row')):null;

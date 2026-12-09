@@ -118,7 +118,7 @@ func (a *App) createJob(p *Pairing, in JobRequest, lease string) (*Job, bool, er
 		}
 	}
 	if p.Automatic {
-		job.Status = "queued"
+		job.enqueue(job.CreatedAt)
 	}
 	if err := a.update(func(s *State) error {
 		if in.ConversationID == "" {

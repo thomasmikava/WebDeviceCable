@@ -223,7 +223,7 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 			copy.Plan = j.Plan
 			jobs = append(jobs, copy)
 		}
-		writeJSON(w, 200, map[string]any{"failedRequests": a.pendingFailureNotices(), "login": desktop.LoginItemStatus(a.loginItem, a.loginReason), "settings": ownerSettings(&a.state), "settingsRevision": a.state.SettingsRevision, "effectiveOutputBytes": a.textLimit(), "keepRequestHistory": globalRequestHistory(&a.state), "connectionRevision": a.connectionRevision, "updates": updateStatusJSON(a.updater), "providersByPairing": providersByPairing, "pairingRequests": a.pendingPairingRequests(), "launches": a.pendingLaunchIntents(), "relayConnections": relayConnections, "permissions": a.permissionList(), "sharing": a.state.Sharing, "conversations": a.publicConversations(), "deviceId": a.state.DeviceID, "securityReset": a.state.SecurityReset, "enabled": a.state.Enabled, "revision": a.state.Revision, "pairings": pairs, "jobs": jobs, "commands": a.actionList(), "configPath": filepath.Join(a.dir, "config.yaml"), "allowWebCommandEditing": a.config.Bridge.AllowWebCommandEditing, "programs": a.programList(), "programHashes": a.programHashes(), "providers": a.capabilities(nil), "native": a.native, "nativeChecking": a.nativeChecking || (!a.config.Bridge.DisableNative && a.nativeDone == nil), "leaseSeconds": int(LeaseTTL.Seconds()), "modes": []map[string]any{{"id": "restricted", "available": true}, {"id": "commands", "available": true}, {"id": "app-tools", "available": true}, {"id": "workspace", "available": true}}})
+		writeJSON(w, 200, map[string]any{"failedRequests": a.pendingFailureNotices(), "login": desktop.LoginItemStatus(a.loginItem, a.loginReason), "settings": ownerSettings(&a.state), "settingsRevision": a.state.SettingsRevision, "effectiveOutputBytes": a.textLimit(), "keepRequestHistory": globalRequestHistory(&a.state), "connectionRevision": a.connectionRevision, "updates": updateStatusJSON(a.updater), "providersByPairing": providersByPairing, "pairingRequests": a.pendingPairingRequests(), "launches": a.pendingLaunchIntents(), "relayConnections": relayConnections, "permissions": a.permissionList(), "sharing": a.state.Sharing, "conversations": a.publicConversations(), "deviceId": a.state.DeviceID, "securityReset": a.state.SecurityReset, "enabled": a.state.Enabled, "revision": a.state.Revision, "pairings": pairs, "jobs": jobs, "commands": a.actionList(), "configPath": filepath.Join(a.dir, "config.yaml"), "allowWebCommandEditing": a.config.Bridge.AllowWebCommandEditing, "programs": a.programList(), "programHashes": a.programHashes(), "programEditHashes": a.programEditHashes(), "providers": a.capabilities(nil), "native": a.native, "nativeChecking": a.nativeChecking || (!a.config.Bridge.DisableNative && a.nativeDone == nil), "leaseSeconds": int(LeaseTTL.Seconds()), "modes": []map[string]any{{"id": "restricted", "available": true}, {"id": "commands", "available": true}, {"id": "app-tools", "available": true}, {"id": "workspace", "available": true}}})
 		return nil
 	}))
 	mux.HandleFunc("POST /api/providers/check", control(func(w http.ResponseWriter, r *http.Request) error {
@@ -352,7 +352,7 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 		preview := *pairing
 		if in.Overrides != nil {
 			if !validOverrides(*in.Overrides) {
-				return fail(400, "invalid_overrides", "Check the request, output and expiry limits.")
+				return fail(400, "invalid_overrides", "Check the slot, request, output and expiry limits.")
 			}
 			preview.Overrides = *in.Overrides
 		}
@@ -541,7 +541,7 @@ func (a *App) Handler(host string, shutdown func()) http.Handler {
 				return fail(409, "inactive_request", "The requesting tab or app is no longer active.")
 			}
 			if in.Approve {
-				j.Status = "queued"
+				j.enqueue(a.now())
 				j.Revision++
 			} else {
 				finish(j, "cancelled", "user_declined", "User declined this request.", a.now())
